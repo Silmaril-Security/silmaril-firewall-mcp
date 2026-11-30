@@ -30,6 +30,7 @@ function joinPath(baseUrl: string, path: string): URL {
 async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
   const contentLength = response.headers.get('content-length');
   if (contentLength && Number(contentLength) > maxBytes) {
+    void response.body?.cancel().catch(() => undefined);
     throw new FirewallApiError(413, 'upstream_response_too_large', 'firewall-ui response exceeded the MCP response size cap.');
   }
 
