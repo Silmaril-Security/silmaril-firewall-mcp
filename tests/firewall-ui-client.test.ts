@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readConfig } from '../src/config';
+import { FirewallApiError, firewallGetJson } from '../src/firewall-ui-client';
+
+test('declared oversized responses cancel the upstream body', async (t) => {
+  const config = readConfigForLocalTest();
+  let cancelled = false;
+  t.mock.method(globalThis, 'fetch', async () => new Response(
+    new ReadableStream({
+      cancel() {
+        cancelled = true;
+        throw new Error('connection already closed');
+      },
+    }),
+    { headers: { 'content-length': '32' } },
+  ));
+
+  await assert.rejects(
+    firewallGetJson({ path: '/firewalls', token: 'test-token', config }),
+    (err) => err instanceof FirewallApiError
+      && err.status === 413
+      && err.code === 'upstream_response_too_large',
+  );
+  assert.equal(cancelled, true);
+});
+
+function readConfigForLocalTest() {
+  const previous = process.env.FIREWALL_UI_BASE_URL;
+  process.env.FIREWALL_UI_BASE_URL = 'https://dashboard.example.test';
+  try {
+    return { ...readConfig(), maxResponseBytes: 16 };
+  } finally {
+    if (previous === undefined) delete process.env.FIREWALL_UI_BASE_URL;
+    else process.env.FIREWALL_UI_BASE_URL = previous;
+  }
+}
