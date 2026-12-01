@@ -25,6 +25,30 @@ test('declared oversized responses cancel the upstream body', async (t) => {
   assert.equal(cancelled, true);
 });
 
+test('streamed oversized responses keep the size error when cancellation fails', async (t) => {
+  const config = readConfigForLocalTest();
+  let cancelled = false;
+  t.mock.method(globalThis, 'fetch', async () => new Response(
+    new ReadableStream({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(12));
+      },
+      cancel() {
+        cancelled = true;
+        throw new Error('connection already closed');
+      },
+    }),
+  ));
+
+  await assert.rejects(
+    firewallGetJson({ path: '/firewalls', token: 'test-token', config }),
+    (err) => err instanceof FirewallApiError
+      && err.status === 413
+      && err.code === 'upstream_response_too_large',
+  );
+  assert.equal(cancelled, true);
+});
+
 function readConfigForLocalTest() {
   const previous = process.env.FIREWALL_UI_BASE_URL;
   process.env.FIREWALL_UI_BASE_URL = 'https://dashboard.example.test';

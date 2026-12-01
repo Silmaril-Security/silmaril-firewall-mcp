@@ -27,11 +27,14 @@ function joinPath(baseUrl: string, path: string): URL {
   return new URL(path.replace(/^\//, ''), base);
 }
 
+const responseTooLarge = (): FirewallApiError =>
+  new FirewallApiError(413, 'upstream_response_too_large', 'firewall-ui response exceeded the MCP response size cap.');
+
 async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
   const contentLength = response.headers.get('content-length');
   if (contentLength && Number(contentLength) > maxBytes) {
     void response.body?.cancel().catch(() => undefined);
-    throw new FirewallApiError(413, 'upstream_response_too_large', 'firewall-ui response exceeded the MCP response size cap.');
+    throw responseTooLarge();
   }
 
   if (!response.body) return '';
@@ -46,8 +49,8 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
       if (done) break;
       bytesRead += value.byteLength;
       if (bytesRead > maxBytes) {
-        await reader.cancel();
-        throw new FirewallApiError(413, 'upstream_response_too_large', 'firewall-ui response exceeded the MCP response size cap.');
+        void reader.cancel().catch(() => undefined);
+        throw responseTooLarge();
       }
       chunks.push(decoder.decode(value, { stream: true }));
     }
