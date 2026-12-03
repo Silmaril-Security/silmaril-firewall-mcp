@@ -12,8 +12,10 @@ attached to the audit request. It is never sent to an external audit sink.
 
 **On a workstation, from the MCP repository:** build the exact source with `docker build --build-arg SILMARIL_MCP_COMMIT=$(git rev-parse HEAD) -t silmaril-firewall-mcp .`.
 The image exposes `/healthz` for liveness and `/readyz` for configuration and
-upstream API readiness. Bind the image by digest in the signed customer product;
-local build success does not qualify a customer deployment.
+upstream API readiness. Each `/readyz` probe checks the dashboard's current MCP
+configuration without reading or updating the shared configuration cache.
+Bind the image by digest in the signed customer product; local build success
+does not qualify a customer deployment.
 
 Use the installation's `/mcp` URL with the existing client OAuth flow. Auth0
 callbacks, discovery paths, and `/oauth/*` are served by this application;

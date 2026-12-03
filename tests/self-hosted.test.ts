@@ -3,7 +3,10 @@ import test from 'node:test';
 import { auditDetailAccess } from '../src/audit';
 import { readConfig } from '../src/config';
 import { GET as ready } from '../app/readyz/route';
-import { resetFirewallMcpPublicConfigCacheForTests } from '../src/firewall-ui-config';
+import {
+  getFirewallMcpPublicConfig,
+  resetFirewallMcpPublicConfigCacheForTests,
+} from '../src/firewall-ui-config';
 import { GET as live } from '../app/healthz/route';
 
 const event = {
@@ -47,8 +50,49 @@ test('readiness rejects absent OAuth clients and accepts the OAuth byte-length c
   resetFirewallMcpPublicConfigCacheForTests();
   assert.equal((await ready()).status, 503);
   client = 'public-installation-client';
-  resetFirewallMcpPublicConfigCacheForTests();
   assert.equal((await ready()).status, 200);
   process.env.MCP_OAUTH_STATE_SECRET = 'short';
   assert.equal((await ready()).status, 503);
+});
+
+test('readiness checks the upstream without reading or updating the shared config cache', async (t) => {
+  const original = { ...process.env };
+  t.after(() => { process.env = original; resetFirewallMcpPublicConfigCacheForTests(); });
+  process.env.FIREWALL_UI_BASE_URL = 'https://readiness.example.test';
+  process.env.MCP_PUBLIC_BASE_URL = 'https://readiness.example.test';
+  process.env.MCP_AUDIT_URL = 'https://readiness.example.test/api/mcp/v1/audit';
+  process.env.MCP_OAUTH_STATE_SECRET = 'x'.repeat(32);
+  process.env.MCP_PUBLIC_CONFIG_CACHE_MS = '300000';
+
+  let upstreamStatus = 200;
+  let clientId = 'cached-client';
+  const fetchMock = t.mock.method(globalThis, 'fetch', async () => {
+    if (upstreamStatus !== 200) return new Response(null, { status: upstreamStatus });
+    return Response.json({
+      version: 'v1', enabled: true,
+      issuer: 'https://auth.example.test/', authorization_servers: ['https://auth.example.test/'],
+      audience: 'https://readiness.example.test/mcp', scopes: ['firewalls:read'],
+      oauth: { client_id: clientId, client_id_source: 'installation' },
+    });
+  });
+
+  const config = readConfig();
+  const cached = await getFirewallMcpPublicConfig(config);
+  assert.equal(cached.oauth?.client_id, 'cached-client');
+  assert.equal(fetchMock.mock.callCount(), 1);
+
+  upstreamStatus = 503;
+  const unavailable = await ready();
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(await unavailable.json(), { status: 'unavailable' });
+  assert.equal(fetchMock.mock.callCount(), 2);
+  assert.strictEqual(await getFirewallMcpPublicConfig(config), cached);
+  assert.equal(fetchMock.mock.callCount(), 2);
+
+  upstreamStatus = 200;
+  clientId = 'fresh-client';
+  assert.equal((await ready()).status, 200);
+  assert.equal(fetchMock.mock.callCount(), 3);
+  assert.strictEqual(await getFirewallMcpPublicConfig(config), cached);
+  assert.equal(fetchMock.mock.callCount(), 3);
 });
