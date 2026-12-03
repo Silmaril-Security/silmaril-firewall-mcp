@@ -52,14 +52,10 @@ async function readBoundedJson(response: Response): Promise<unknown> {
   }
 }
 
-export async function getFirewallMcpPublicConfig(
+export async function fetchFirewallMcpPublicConfig(
   config: ServerConfig,
   signal?: AbortSignal,
 ): Promise<FirewallMcpPublicConfig> {
-  const key = config.firewallUiBaseUrl;
-  const cached = cache.get(key);
-  if (cached && cached.expiresAt > Date.now()) return cached.value;
-
   const response = await fetch(configUrl(config), {
     method: 'GET',
     headers: { accept: 'application/json' },
@@ -80,10 +76,21 @@ export async function getFirewallMcpPublicConfig(
     throw new Error('firewall-ui MCP API is disabled.');
   }
 
-  const value = {
+  return {
     ...raw,
     resource: raw.resource ?? raw.audience,
   };
+}
+
+export async function getFirewallMcpPublicConfig(
+  config: ServerConfig,
+  signal?: AbortSignal,
+): Promise<FirewallMcpPublicConfig> {
+  const key = config.firewallUiBaseUrl;
+  const cached = cache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+
+  const value = await fetchFirewallMcpPublicConfig(config, signal);
   cache.set(key, {
     value,
     expiresAt: Date.now() + config.publicConfigCacheMs,
