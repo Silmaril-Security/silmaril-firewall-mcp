@@ -16,6 +16,8 @@ const event = {
   actor: { subject: 'user', actorEmail: null, tenant: 'customer', organization: 'org_customer', isAdmin: false, clientId: 'client', tokenId: null },
 };
 
+const readyRequest = (signal?: AbortSignal) => new Request('https://dashboard.example.test/readyz', { signal });
+
 test('audit user credentials only reach the configured evidence authority', async (t) => {
   process.env.FIREWALL_UI_BASE_URL = 'https://dashboard.example.test';
   const config = readConfig();
@@ -48,11 +50,11 @@ test('readiness rejects absent OAuth clients and accepts the OAuth byte-length c
     audience: 'https://dashboard.example.test/mcp', scopes: ['firewalls:read'],
     oauth: { client_id: client, client_id_source: 'installation' } }));
   resetFirewallMcpPublicConfigCacheForTests();
-  assert.equal((await ready()).status, 503);
+  assert.equal((await ready(readyRequest())).status, 503);
   client = 'public-installation-client';
-  assert.equal((await ready()).status, 200);
+  assert.equal((await ready(readyRequest())).status, 200);
   process.env.MCP_OAUTH_STATE_SECRET = 'short';
-  assert.equal((await ready()).status, 503);
+  assert.equal((await ready(readyRequest())).status, 503);
 });
 
 test('readiness checks the upstream without reading or updating the shared config cache', async (t) => {
@@ -82,7 +84,7 @@ test('readiness checks the upstream without reading or updating the shared confi
   assert.equal(fetchMock.mock.callCount(), 1);
 
   upstreamStatus = 503;
-  const unavailable = await ready();
+  const unavailable = await ready(readyRequest());
   assert.equal(unavailable.status, 503);
   assert.deepEqual(await unavailable.json(), { status: 'unavailable' });
   assert.equal(fetchMock.mock.callCount(), 2);
@@ -91,8 +93,40 @@ test('readiness checks the upstream without reading or updating the shared confi
 
   upstreamStatus = 200;
   clientId = 'fresh-client';
-  assert.equal((await ready()).status, 200);
+  assert.equal((await ready(readyRequest())).status, 200);
   assert.equal(fetchMock.mock.callCount(), 3);
   assert.strictEqual(await getFirewallMcpPublicConfig(config), cached);
   assert.equal(fetchMock.mock.callCount(), 3);
+});
+
+test('readiness cancels its pending upstream fetch when the probe disconnects', async (t) => {
+  const original = { ...process.env };
+  t.after(() => { process.env = original; resetFirewallMcpPublicConfigCacheForTests(); });
+  process.env.FIREWALL_UI_BASE_URL = 'https://readiness.example.test';
+  process.env.MCP_PUBLIC_BASE_URL = 'https://readiness.example.test';
+  process.env.MCP_AUDIT_URL = 'https://readiness.example.test/api/mcp/v1/audit';
+  process.env.MCP_OAUTH_STATE_SECRET = 'x'.repeat(32);
+  process.env.MCP_UPSTREAM_TIMEOUT_MS = '20000';
+  resetFirewallMcpPublicConfigCacheForTests();
+
+  let upstreamSignal: AbortSignal | undefined;
+  let started!: () => void;
+  const fetchStarted = new Promise<void>((resolve) => { started = resolve; });
+  t.mock.method(globalThis, 'fetch', (_url: unknown, init?: RequestInit) => {
+    upstreamSignal = init?.signal ?? undefined;
+    started();
+    return new Promise<Response>((_resolve, reject) => {
+      upstreamSignal?.addEventListener('abort', () => reject(upstreamSignal?.reason), { once: true });
+    });
+  });
+
+  const controller = new AbortController();
+  const pending = ready(readyRequest(controller.signal));
+  await fetchStarted;
+  assert.equal(upstreamSignal?.aborted, false);
+  controller.abort();
+  assert.equal(upstreamSignal?.aborted, true);
+  const response = await pending;
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { status: 'unavailable' });
 });
