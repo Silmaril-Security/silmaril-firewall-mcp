@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import test, { afterEach, beforeEach } from 'node:test';
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import {
+  auth,
+  Client,
+  StreamableHTTPClientTransport,
+  UnauthorizedError,
+  type OAuthClientMetadata,
+  type OAuthClientProvider,
+  type StoredOAuthClientInformation,
+  type StoredOAuthTokens,
+} from '@modelcontextprotocol/client';
 import { createMcpHandler, inputRequired, McpServer } from '@modelcontextprotocol/server';
 import {
   exportJWK,
@@ -14,6 +24,7 @@ import { z } from 'zod';
 import { handleMcpRequest } from '../src/http';
 import { readConfig } from '../src/config';
 import {
+  DEFAULT_AUTHORIZATION_SCOPES,
   getFirewallMcpPublicConfig,
   resetFirewallMcpPublicConfigCacheForTests,
 } from '../src/firewall-ui-config';
@@ -32,6 +43,7 @@ import {
 } from '../src/oauth-client-metadata';
 import { issueMcpCredential, mcpResource, validateMcpAccessToken, validateMcpRefreshToken } from '../src/oauth-credentials';
 import { resetRateLimitsForTests } from '../src/rate-limit';
+import { CLAUDE_CODE_CLIENT_ID, probeOAuthInterop } from '../scripts/oauth-interop-probe';
 
 const originalFetch = globalThis.fetch;
 const originalEnv = { ...process.env };
@@ -65,6 +77,7 @@ let auditSinkFails = false;
 let upstreamAccessTokenOverride: string | null = null;
 let omitRotatedRefreshToken = false;
 let authMetadataOverride: Record<string, unknown> = {};
+let upstreamGrantedScope: string | undefined = 'firewalls:read metrics:read findings:read offline_access';
 let defaultSelectionAmbiguous = false;
 let listScopeTenant = 'acme';
 let listScopeKind: 'pilot_tenant' | 'deployment' = 'deployment';
@@ -109,6 +122,7 @@ beforeEach(() => {
   upstreamAccessTokenOverride = null;
   omitRotatedRefreshToken = false;
   authMetadataOverride = {};
+  upstreamGrantedScope = 'firewalls:read metrics:read findings:read offline_access';
   defaultSelectionAmbiguous = false;
   listScopeTenant = 'acme';
   listScopeKind = 'deployment';
@@ -239,9 +253,17 @@ function mcpAccessTokenForDownstream(
   }, config);
 }
 
+const MCP_TEST_OAUTH_ROUTES: Record<string, (req: Request, config: ReturnType<typeof readConfig>) => Promise<Response>> = {
+  '/.well-known/oauth-protected-resource/mcp': handleProtectedResourceMetadataRequest,
+  '/.well-known/oauth-authorization-server': handleAuthorizationServerMetadataRequest,
+  '/oauth/authorize': handleAuthorizationRequest,
+  '/oauth/register': handleClientRegistrationRequest,
+  '/oauth/token': handleTokenRequest,
+};
+
 async function registerClient(
   redirectUris = ['http://127.0.0.1:1455/oauth/callback'],
-  scope = 'firewalls:read metrics:read findings:read findings:detail payload:read trace:read',
+  scope: string | null = 'firewalls:read metrics:read findings:read findings:detail payload:read trace:read',
 ): Promise<string> {
   const response = await handleClientRegistrationRequest(
     new Request('https://mcp.test/oauth/register', {
@@ -253,7 +275,7 @@ async function registerClient(
         response_types: ['code'],
         token_endpoint_auth_method: 'none',
         client_name: 'QA MCP Client',
-        scope,
+        ...(scope === null ? {} : { scope }),
       }),
     }),
     readConfig(),
@@ -270,7 +292,7 @@ async function completeAuthorization(
     organization?: string;
     resource?: string;
     state?: string;
-    scope?: string;
+    scope?: string | null;
     upstreamIssuer?: string | null;
   } = {},
 ): Promise<{
@@ -288,39 +310,50 @@ async function completeAuthorization(
     client_id: clientId,
     redirect_uri: redirectUri,
     state: options.state ?? 'codex-state',
-    scope: options.scope ?? 'firewalls:read metrics:read',
     resource: options.resource ?? 'https://mcp.test/mcp',
     code_challenge: s256Challenge(verifier),
     code_challenge_method: 'S256',
   });
+  if (options.scope !== null) params.set('scope', options.scope ?? 'firewalls:read metrics:read');
   if (options.organization) params.set('organization', options.organization);
-  const authorization = await handleAuthorizationRequest(
-    new Request(`https://mcp.test/oauth/authorize?${params}`),
-    readConfig(),
+  const flow = await followAuthorization(
+    new URL(`https://mcp.test/oauth/authorize?${params}`),
+    options.upstreamIssuer,
   );
+  return {
+    ...flow,
+    bridgeCode: flow.callbackLocation?.searchParams.get('code') ?? '',
+    verifier,
+    redirectUri,
+  };
+}
+
+async function followAuthorization(
+  authorizationUrl: URL,
+  upstreamIssuer: string | null = 'https://tenant.example.auth0.com/',
+): Promise<{
+  authorization: Response;
+  upstreamAuthorization: URL;
+  callback: Response;
+  callbackLocation: URL | null;
+}> {
+  const authorization = await handleAuthorizationRequest(new Request(authorizationUrl), readConfig());
   const upstreamAuthorization = new URL(authorization.headers.get('location') ?? '');
   const callbackParams = new URLSearchParams({
     code: 'auth0-code',
     state: upstreamAuthorization.searchParams.get('state') ?? '',
   });
-  if (options.upstreamIssuer !== null) {
-    callbackParams.set(
-      'iss',
-      options.upstreamIssuer ?? 'https://tenant.example.auth0.com/',
-    );
-  }
+  if (upstreamIssuer !== null) callbackParams.set('iss', upstreamIssuer);
   const callback = await handleOAuthCallbackRequest(
     new Request(`https://mcp.test/oauth/callback?${callbackParams}`),
     readConfig(),
   );
-  const callbackLocation = new URL(callback.headers.get('location') ?? '');
+  const callbackLocation = callback.headers.get('location');
   return {
     authorization,
     upstreamAuthorization,
     callback,
-    bridgeCode: callbackLocation.searchParams.get('code') ?? '',
-    verifier,
-    redirectUri,
+    callbackLocation: callbackLocation ? new URL(callbackLocation) : null,
   };
 }
 
@@ -330,6 +363,8 @@ function installMockFetch() {
     const url = new URL(req.url);
 
     if (url.hostname === 'mcp.test') {
+      const oauthRoute = MCP_TEST_OAUTH_ROUTES[url.pathname];
+      if (oauthRoute) return oauthRoute(req, readConfig());
       return handleMcpRequest(req, {
         mode: mcpMode,
         defer: (task) => {
@@ -382,7 +417,7 @@ function installMockFetch() {
           refresh_token: omitRotatedRefreshToken ? undefined : 'upstream-refresh-token',
           token_type: 'Bearer',
           expires_in: 3600,
-          scope: 'firewalls:read metrics:read findings:read offline_access',
+          scope: upstreamGrantedScope,
         });
       }
 
@@ -2431,7 +2466,10 @@ test('returns HTTP 403 with deterministic scope step-up before tool execution', 
   }));
   assert.equal(response.status, 403);
   assert.equal((await response.json()).error.code, 'insufficient_scope');
-  assert.match(response.headers.get('www-authenticate') ?? '', /scope="findings:detail payload:read"/);
+  assert.match(
+    response.headers.get('www-authenticate') ?? '',
+    /scope="findings:read findings:detail payload:read"/,
+  );
   assert.equal(upstreamCalls.length, 0);
 });
 
@@ -3512,6 +3550,351 @@ test('dynamic registration retains exact configured native, hosted, and loopback
   assert.match(tokenBody.access_token, /^mcp_at_v1\./);
   assert.match(tokenBody.refresh_token, /^mcp_rt_v1\./);
   assert.equal(tokenBody.scope, defaultScopes);
+});
+
+const CLAUDE_CODE_CLIENT_METADATA = JSON.parse(
+  readFileSync(new URL('./fixtures/claude-code-client-metadata.json', import.meta.url), 'utf8'),
+) as { client_id: string };
+const CLAUDE_CODE_REDIRECT_URI = 'http://localhost:43123/callback';
+
+function serveClaudeCodeClientMetadata(overrides: Record<string, unknown> = {}) {
+  setOAuthClientMetadataDependenciesForTests({
+    resolve: async () => [{ address: '160.79.104.10', family: 4 }],
+    request: async (url) => {
+      assert.equal(url.toString(), CLAUDE_CODE_CLIENT_METADATA.client_id);
+      return {
+        status: 200,
+        contentType: 'application/json',
+        cacheControl: 'no-store',
+        expires: null,
+        date: null,
+        age: null,
+        body: new TextEncoder().encode(JSON.stringify({ ...CLAUDE_CODE_CLIENT_METADATA, ...overrides })),
+      };
+    },
+  });
+}
+
+class RecordingOAuthClientProvider implements OAuthClientProvider {
+  readonly authorizationUrls: URL[] = [];
+  readonly clientMetadataUrl = CLAUDE_CODE_CLIENT_METADATA.client_id;
+  readonly redirectUrl = CLAUDE_CODE_REDIRECT_URI;
+  private information: StoredOAuthClientInformation | undefined;
+  private storedTokens: StoredOAuthTokens | undefined;
+  private verifier = '';
+
+  get clientMetadata(): OAuthClientMetadata {
+    return {
+      client_name: 'Claude Code',
+      redirect_uris: [this.redirectUrl],
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      token_endpoint_auth_method: 'none',
+    };
+  }
+
+  clientInformation() {
+    return this.information;
+  }
+
+  saveClientInformation(information: StoredOAuthClientInformation) {
+    this.information = information;
+  }
+
+  tokens() {
+    return this.storedTokens;
+  }
+
+  saveTokens(tokens: StoredOAuthTokens) {
+    this.storedTokens = tokens;
+  }
+
+  redirectToAuthorization(authorizationUrl: URL) {
+    this.authorizationUrls.push(authorizationUrl);
+  }
+
+  saveCodeVerifier(verifier: string) {
+    this.verifier = verifier;
+  }
+
+  codeVerifier() {
+    return this.verifier;
+  }
+}
+
+function challengedScope(response: Response): string {
+  return /scope="([^"]*)"/.exec(response.headers.get('www-authenticate') ?? '')?.[1] ?? '';
+}
+
+function sortedScopes(value: string | null | undefined): string[] {
+  return (value ?? '').split(' ').filter((scope) => scope && scope !== 'offline_access').sort();
+}
+
+async function toolCallChallenge(name: string, grantedScopes: string[]): Promise<Response> {
+  return handleMcpRequest(new Request('https://mcp.test/mcp', {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${mcpAccessToken('public', grantedScopes, `scope-contract-${name}`)}`,
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: {} },
+    }),
+  }));
+}
+
+async function advertisedScopeSets(): Promise<Map<string, string | null>> {
+  const scopeSets = new Map<string, string | null>([['scope omitted', null]]);
+  const unauthenticated = await handleMcpRequest(new Request('https://mcp.test/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  }));
+  assert.equal(unauthenticated.status, 401);
+  scopeSets.set('401 challenge', challengedScope(unauthenticated));
+  const resourceMetadata = await (await fetch('https://mcp.test/.well-known/oauth-protected-resource/mcp')).json();
+  scopeSets.set('protected resource scopes_supported', resourceMetadata.scopes_supported.join(' '));
+  const serverMetadata = await (await fetch('https://mcp.test/.well-known/oauth-authorization-server')).json();
+  scopeSets.set('authorization server scopes_supported', serverMetadata.scopes_supported.join(' '));
+
+  const { client } = await connectedClient();
+  const { tools } = await client.listTools();
+  await client.close();
+  for (const tool of tools) {
+    const ungranted = await toolCallChallenge(tool.name, []);
+    assert.equal(ungranted.status, 403, `${tool.name} must require a scope`);
+    scopeSets.set(`${tool.name} challenge without grant`, challengedScope(ungranted));
+    const required = challengedScope(ungranted).split(' ');
+    if (required.every((scope) => DEFAULT_AUTHORIZATION_SCOPES.some((granted) => granted === scope))) continue;
+    const stepUp = await toolCallChallenge(tool.name, [...DEFAULT_AUTHORIZATION_SCOPES]);
+    assert.equal(stepUp.status, 403);
+    scopeSets.set(`${tool.name} step-up from default grant`, challengedScope(stepUp));
+  }
+  return scopeSets;
+}
+
+test('every scope set the server advertises or challenges authorizes clients that declared no scope', async () => {
+  installMockFetch();
+  upstreamGrantedScope = undefined;
+  const scopeSets = await advertisedScopeSets();
+  assert.ok([...scopeSets.keys()].some((source) => source === 'get_finding step-up from default grant'));
+  serveClaudeCodeClientMetadata();
+  const clients = [
+    {
+      name: 'Claude Code CIMD',
+      clientId: CLAUDE_CODE_CLIENT_METADATA.client_id,
+      redirectUri: CLAUDE_CODE_REDIRECT_URI,
+    },
+    {
+      name: 'DCR without scope',
+      clientId: await registerClient(['http://127.0.0.1:1455/oauth/callback'], null),
+      redirectUri: 'http://127.0.0.1:1455/oauth/callback',
+    },
+  ];
+  const failures: string[] = [];
+  for (const client of clients) {
+    for (const [source, scope] of scopeSets) {
+      const expected = sortedScopes(scope ?? DEFAULT_AUTHORIZATION_SCOPES.join(' '));
+      const flow = await completeAuthorization(client.clientId, {
+        redirectUri: client.redirectUri,
+        scope,
+      });
+      if (flow.upstreamAuthorization.origin !== 'https://tenant.example.auth0.com') {
+        failures.push(`${client.name} / ${source}: authorize returned ${flow.upstreamAuthorization}`);
+        continue;
+      }
+      const token = await handleTokenRequest(
+        new Request('https://mcp.test/oauth/token', {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'authorization_code',
+            client_id: client.clientId,
+            code: flow.bridgeCode,
+            redirect_uri: client.redirectUri,
+            code_verifier: flow.verifier,
+          }),
+        }),
+        readConfig(),
+      );
+      const body = await token.json();
+      if (token.status !== 200 || sortedScopes(body.scope).join(' ') !== expected.join(' ')) {
+        failures.push(`${client.name} / ${source}: token ${token.status} ${JSON.stringify(body)}`);
+      }
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
+test('undeclared clients still cannot request scopes the resource does not support', async () => {
+  installMockFetch();
+  serveClaudeCodeClientMetadata();
+  const dcrClientId = await registerClient(['http://127.0.0.1:1455/oauth/callback'], null);
+  for (const [clientId, redirectUri, resource, scope] of [
+    [CLAUDE_CODE_CLIENT_METADATA.client_id, CLAUDE_CODE_REDIRECT_URI, 'https://mcp.test/mcp', 'findings:read admin:write'],
+    [dcrClientId, 'http://127.0.0.1:1455/oauth/callback', 'https://mcp.test/mcp', 'findings:read offline_access'],
+    [dcrClientId, 'http://127.0.0.1:1455/oauth/callback', 'https://mcp.test/admin/mcp', 'firewalls:read findings:read'],
+  ]) {
+    const flow = await completeAuthorization(clientId, { redirectUri, resource, scope });
+    assert.equal(flow.upstreamAuthorization.searchParams.get('error'), 'invalid_scope', `${scope} at ${resource}`);
+  }
+
+  const adminDefault = await completeAuthorization(dcrClientId, {
+    resource: 'https://mcp.test/admin/mcp',
+    scope: null,
+  });
+  assert.equal(adminDefault.upstreamAuthorization.origin, 'https://tenant.example.auth0.com');
+  assert.equal(adminDefault.upstreamAuthorization.searchParams.get('scope'), 'firewalls:read offline_access');
+});
+
+test('declared client scope remains a ceiling for authorization and step-up', async () => {
+  installMockFetch();
+  const clientId = await registerClient(
+    ['http://127.0.0.1:1455/oauth/callback'],
+    'firewalls:read metrics:read findings:read',
+  );
+  const omitted = await completeAuthorization(clientId, { scope: null });
+  assert.equal(
+    omitted.upstreamAuthorization.searchParams.get('scope'),
+    'firewalls:read metrics:read findings:read offline_access',
+  );
+  const detail = await completeAuthorization(clientId, {
+    scope: 'firewalls:read metrics:read findings:read findings:detail payload:read',
+  });
+  assert.equal(detail.upstreamAuthorization.searchParams.get('error'), 'invalid_scope');
+});
+
+test('OAuth interop probe authorizes every client and advertised scope combination', async () => {
+  installMockFetch();
+  serveClaudeCodeClientMetadata();
+  assert.equal(CLAUDE_CODE_CLIENT_ID, CLAUDE_CODE_CLIENT_METADATA.client_id);
+  const result = await probeOAuthInterop('https://mcp.test/mcp');
+  assert.deepEqual(result.failures, []);
+  assert.equal(result.checked, 2 * (4 + 7));
+});
+
+test('OAuth interop probe reports each refused client and scope combination', async () => {
+  installMockFetch();
+  serveClaudeCodeClientMetadata({ scope: 'firewalls:read metrics:read findings:read' });
+  const result = await probeOAuthInterop('https://mcp.test/mcp');
+  assert.deepEqual(result.failures, [
+    'protected resource scopes_supported',
+    'authorization server scopes_supported',
+    'single scope findings:detail',
+    'single scope payload:read',
+    'single scope trace:read',
+    'single scope conversations:read',
+  ].map((source) => `${CLAUDE_CODE_CLIENT_ID} / ${source}: invalid_scope: `
+    + 'Requested scopes must be registered and supported by Silmaril.'));
+});
+
+test('OAuth interop probe fails when CIMD clients are configured but CIMD is not advertised', async () => {
+  installMockFetch();
+  const withoutCimd: typeof globalThis.fetch = async (input, init) => {
+    const response = await globalThis.fetch(input, init);
+    if (!String(input).endsWith('/.well-known/oauth-authorization-server')) return response;
+    const metadata = await response.json();
+    delete metadata.client_id_metadata_document_supported;
+    return Response.json(metadata);
+  };
+  const result = await probeOAuthInterop('https://mcp.test/mcp', { fetch: withoutCimd });
+  assert.deepEqual(result.failures, [
+    `${CLAUDE_CODE_CLIENT_ID}: authorization server does not advertise client_id_metadata_document_supported`,
+  ]);
+  assert.equal(result.checked, 4 + 7 + 1);
+});
+
+test('MCP SDK sign-in without a challenge requests advertised scopes through Claude Code CIMD', async () => {
+  installMockFetch();
+  serveClaudeCodeClientMetadata();
+  upstreamGrantedScope = undefined;
+  const provider = new RecordingOAuthClientProvider();
+
+  assert.equal(await auth(provider, { serverUrl: 'https://mcp.test/mcp' }), 'REDIRECT');
+  const [authorizationUrl] = provider.authorizationUrls;
+  assert.equal(authorizationUrl.searchParams.get('client_id'), CLAUDE_CODE_CLIENT_METADATA.client_id);
+  const resourceMetadata = await (await fetch('https://mcp.test/.well-known/oauth-protected-resource/mcp')).json();
+  assert.deepEqual(
+    sortedScopes(authorizationUrl.searchParams.get('scope')),
+    sortedScopes(resourceMetadata.scopes_supported.join(' ')),
+  );
+
+  const flow = await followAuthorization(authorizationUrl);
+  assert.equal(flow.upstreamAuthorization.origin, 'https://tenant.example.auth0.com', flow.upstreamAuthorization.toString());
+  assert.equal(await auth(provider, {
+    serverUrl: 'https://mcp.test/mcp',
+    authorizationCode: flow.callbackLocation?.searchParams.get('code') ?? '',
+    iss: flow.callbackLocation?.searchParams.get('iss') ?? undefined,
+  }), 'AUTHORIZED');
+  assert.deepEqual(
+    sortedScopes(provider.tokens()?.scope),
+    sortedScopes(resourceMetadata.scopes_supported.join(' ')),
+  );
+});
+
+test('MCP SDK steps a Claude Code CIMD grant up from the default challenge to finding detail', async () => {
+  process.env.MCP_AUDIT_URL = 'https://audit.test/events';
+  process.env.MCP_RATE_LIMIT_BURST = '20';
+  installMockFetch();
+  serveClaudeCodeClientMetadata();
+  upstreamGrantedScope = undefined;
+  const provider = new RecordingOAuthClientProvider();
+  const transport = () => new StreamableHTTPClientTransport(new URL('https://mcp.test/mcp'), {
+    authProvider: provider,
+    requestInit: { headers: { origin: 'https://codex.test' } },
+    fetch: globalThis.fetch,
+  });
+  const approveLatest = async (pending: StreamableHTTPClientTransport) => {
+    const flow = await followAuthorization(provider.authorizationUrls.at(-1)!);
+    assert.equal(flow.upstreamAuthorization.origin, 'https://tenant.example.auth0.com', flow.upstreamAuthorization.toString());
+    await pending.finishAuth(
+      flow.callbackLocation?.searchParams.get('code') ?? '',
+      flow.callbackLocation?.searchParams.get('iss') ?? undefined,
+    );
+  };
+  const getFinding = (client: Client) => client.callTool({
+    name: 'get_finding',
+    arguments: {
+      firewall_id: 'tenant-a-prod-us-west-2',
+      finding_id: 'qa-find-001',
+      reason: 'Investigating alert evidence citation.',
+    },
+  });
+
+  const signIn = transport();
+  await assert.rejects(
+    new Client({ name: 'claude-code', version: '0.0.0' }, legacyClientOptions()).connect(signIn),
+    UnauthorizedError,
+  );
+  assert.deepEqual(
+    sortedScopes(provider.authorizationUrls[0].searchParams.get('scope')),
+    sortedScopes(DEFAULT_AUTHORIZATION_SCOPES.join(' ')),
+  );
+  await approveLatest(signIn);
+
+  const stepUp = transport();
+  const client = new Client({ name: 'claude-code', version: '0.0.0' }, legacyClientOptions());
+  await client.connect(stepUp);
+  await assert.rejects(getFinding(client), UnauthorizedError);
+  assert.equal(provider.authorizationUrls.length, 2);
+  assert.deepEqual(
+    sortedScopes(provider.authorizationUrls[1].searchParams.get('scope')),
+    sortedScopes(`${DEFAULT_AUTHORIZATION_SCOPES.join(' ')} findings:detail payload:read`),
+  );
+  await approveLatest(stepUp);
+  await client.close();
+
+  const detailClient = new Client({ name: 'claude-code', version: '0.0.0' }, legacyClientOptions());
+  await detailClient.connect(transport());
+  const detail = await getFinding(detailClient);
+  assert.equal(detail.isError, undefined, JSON.stringify(detail.structuredContent));
+  const list = await detailClient.callTool({ name: 'list_firewalls', arguments: {} });
+  assert.equal(list.isError, undefined, JSON.stringify(list.structuredContent));
+  await detailClient.close();
 });
 
 test('hosted callback completes authorization, token, refresh, and authenticated MCP use', async () => {

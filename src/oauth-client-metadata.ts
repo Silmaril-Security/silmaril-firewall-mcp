@@ -37,6 +37,7 @@ export interface OAuthClient {
   grantTypes: string[];
   responseTypes: string[];
   scope: string;
+  defaultScope: string;
   source: 'dcr' | 'cimd';
 }
 
@@ -532,6 +533,21 @@ function uniqueScopes(value: string): string[] {
   return [...new Set(value.split(/\s+/).map((scope) => scope.trim()).filter(Boolean))];
 }
 
+export function clientScopePolicy(
+  declaredScope: string | undefined,
+  supportedScopes: readonly string[],
+  defaultScopes: readonly string[],
+): { scopes: string[]; defaultScopes: string[] } {
+  if (declaredScope !== undefined) {
+    const declared = uniqueScopes(declaredScope);
+    return { scopes: declared, defaultScopes: declared };
+  }
+  return {
+    scopes: [...supportedScopes],
+    defaultScopes: defaultScopes.filter((scope) => supportedScopes.includes(scope)),
+  };
+}
+
 function variableLoopbackPortMatch(registered: string, requested: string): boolean {
   if (
     !isSafeLoopbackOAuthRedirectUri(registered)
@@ -569,8 +585,10 @@ function validatedCimdClient(
 ): OAuthClient {
   const grantTypes = document.grant_types ?? ['authorization_code'];
   const responseTypes = document.response_types ?? ['code'];
-  const scopes = uniqueScopes(
-    document.scope ?? options.defaultScopes.join(' '),
+  const { scopes, defaultScopes } = clientScopePolicy(
+    document.scope,
+    supportedScopes,
+    options.defaultScopes,
   );
   if (
     document.token_endpoint_auth_method !== 'none'
@@ -580,6 +598,7 @@ function validatedCimdClient(
     || responseTypes.length !== 1
     || responseTypes[0] !== 'code'
     || scopes.length === 0
+    || defaultScopes.length === 0
     || scopes.some((scope) => !supportedScopes.includes(scope))
     || document.redirect_uris.some((uri) =>
       !isAllowedOAuthRedirectUri(uri, options.allowedRedirectUris))
@@ -593,6 +612,7 @@ function validatedCimdClient(
     grantTypes: [...grantTypes],
     responseTypes: [...responseTypes],
     scope: scopes.join(' '),
+    defaultScope: defaultScopes.join(' '),
     source: 'cimd',
   };
 }

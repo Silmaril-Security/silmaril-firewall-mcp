@@ -140,8 +140,14 @@ audience, and expiry before issuing an encrypted credential bound to either
 inbound MCP credential is never forwarded to `firewall-ui`. Redirects are
 disabled on every credential-bearing server-to-server request.
 
-When a client omits `scope` during registration, it receives aggregate scopes
-only: `firewalls:read`, `metrics:read`, and `findings:read`. `get_finding` requires explicit `findings:detail` and `payload:read`. `get_finding_trace` and `get_conversation` require explicit `trace:read`. `search_conversations`, `list_conversation_topics`, and `get_conversation_topic` require explicit `conversations:read`. If registration omits `grant_types`, the server records both `authorization_code` and `refresh_token`. Refresh credentials are
+When a client omits `scope` from its registration or CIMD document, an
+authorization request without `scope` receives aggregate scopes only:
+`firewalls:read`, `metrics:read`, and `findings:read`. That client may still
+request any scope the resource advertises, which is how Claude Code requests
+`scopes_supported` and how step-up adds detail access. A declared `scope` is the
+ceiling for that client. Step-up challenges list the credential's current scopes
+plus the missing ones so clients that re-authorize with exactly the challenged
+scopes keep their existing access. `get_finding` requires explicit `findings:detail` and `payload:read`. `get_finding_trace` and `get_conversation` require explicit `trace:read`. `search_conversations`, `list_conversation_topics`, and `get_conversation_topic` require explicit `conversations:read`. If registration omits `grant_types`, the server records both `authorization_code` and `refresh_token`. Refresh credentials are
 bound to the dynamic client and original resource, refresh requests cannot
 expand scopes, and the bridge requires Auth0 refresh-token rotation before
 returning a replacement credential. The sealed MCP refresh credential expires 30 days after issue. Access-token expiry follows the upstream `expires_in`, capped by the verified JWT `exp`.

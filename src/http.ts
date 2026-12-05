@@ -331,7 +331,12 @@ export async function handleMcpRequest(
   const missingScopes = scopes.filter((scope) => !credential.scopes.includes(scope));
   if (missingScopes.length > 0) {
     return json(403, 'insufficient_scope', `Required scope: ${missingScopes.join(' ')}.`, origin.origin, {
-      'www-authenticate': wwwAuthenticateHeader(config, mode, 'insufficient_scope', scopes),
+      'www-authenticate': wwwAuthenticateHeader(
+        config,
+        mode,
+        'insufficient_scope',
+        [...new Set([...credential.scopes, ...scopes])],
+      ),
     });
   }
 

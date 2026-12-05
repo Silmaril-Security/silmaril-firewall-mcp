@@ -21,13 +21,21 @@ For a deeper walkthrough, see [docs/customer-guide.md](docs/customer-guide.md).
 - A Silmaril customer account.
 - Access to the Auth0 organization for your tenant.
 - At least one authorized Silmaril Firewall deployment.
-- An MCP client that supports hosted MCP OAuth discovery. Codex, ClickUp, and Cursor are covered below.
+- An MCP client that supports hosted MCP OAuth discovery. Each client covered below has its own setup steps.
 
 ## Connect
 
 Every client uses the same hosted URL, `https://firewall-mcp.silmaril.dev/mcp`, and the same Silmaril login. For ClickUp and Cursor, Silmaril must enable hosted client callbacks on that MCP environment first; the client URL alone does not complete registration.
 
-The authorization server accepts HTTPS Client ID Metadata Documents (CIMD) for clients that support them and retains signed dynamic client registration for existing clients during the 30-day registration lifetime. ClickUp continues to use its documented automatic registration flow. A document must include the exact client ID, a client name, and redirect URIs; omitted grant and response types default to `authorization_code` and `code`, and omitted scopes default only to `firewalls:read`, `metrics:read`, and `findings:read`. Detail, payload, trace, and conversation access must be requested explicitly in the CIMD `scope` metadata and remain subject to authorization-server policy. CIMD does not enable client secrets: metadata must describe a public client using S256 PKCE and allowed callbacks. Retrieval has one DNS-through-HTTPS deadline capped at five seconds, pins an entirely public IANA-classified DNS answer set to the TLS connection, rejects redirects, and applies bounded HTTP cache policy. Callback matching is exact except for the RFC 8252 port selected at login when a CIMD document registers an otherwise exact loopback callback without a port. Authorization callbacks include the authorization-server issuer so clients can bind responses to this server.
+The authorization server accepts HTTPS Client ID Metadata Documents (CIMD) for clients that support them and retains signed dynamic client registration for existing clients during the 30-day registration lifetime. Hosted clients that rely on automatic registration keep their documented flow. A document must include the exact client ID, a client name, and redirect URIs; omitted grant and response types default to `authorization_code` and `code`, and an authorization request that names no scope receives only `firewalls:read`, `metrics:read`, and `findings:read`. Clients that declare no `scope` in their metadata can still request detail, payload, trace, and conversation access at authorization or step-up, and Silmaril login asks for consent to each of them. A `scope` declared in the CIMD document or registration is a ceiling the client cannot request beyond. CIMD does not enable client secrets: metadata must describe a public client using S256 PKCE and allowed callbacks. Retrieval has one DNS-through-HTTPS deadline capped at five seconds, pins an entirely public IANA-classified DNS answer set to the TLS connection, rejects redirects, and applies bounded HTTP cache policy. Callback matching is exact except for the RFC 8252 port selected at login when a CIMD document registers an otherwise exact loopback callback without a port. Authorization callbacks include the authorization-server issuer so clients can bind responses to this server.
+
+### Claude Code
+
+```sh
+claude mcp add --transport http silmaril-firewall https://firewall-mcp.silmaril.dev/mcp
+```
+
+Run `/mcp`, choose `silmaril-firewall`, and authenticate. Claude Code identifies itself with its published Client ID Metadata Document, so no registration step is needed.
 
 ### Codex
 
@@ -74,7 +82,7 @@ You should not need to paste tokens, configure OAuth client IDs or secrets, or p
 
 When a client registers without requesting scopes, the MCP server grants `firewalls:read`, `metrics:read`, and `findings:read`. That set covers every aggregate workflow in this guide: firewall discovery, metrics, totals, grouping, compact finding previews, suspicious users, and investigation packets. ClickUp baseline setup uses that default; do not open Advanced to type scopes.
 
-Full finding payloads, trace evidence, and semantic conversation discovery require additional scopes that your account must already be authorized for. Those are not part of this baseline connection.
+Full finding payloads, trace evidence, and semantic conversation discovery require additional scopes that your account must already be authorized for. Those are not part of this baseline connection. Some clients, including Claude Code, request every advertised scope at first login, and Silmaril login shows each one for consent. When a tool needs a scope the current credential lacks, the server answers with an `insufficient_scope` challenge that lists the credential's existing scopes together with the missing ones, so re-authorizing adds access without dropping what the client already had.
 
 ## First 10 Minutes
 

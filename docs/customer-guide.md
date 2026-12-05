@@ -25,7 +25,7 @@ The MCP server is read-only. It cannot change Firewall policy, triage findings, 
 
 ## Connecting
 
-Setup is URL-only for every client. Use `https://firewall-mcp.silmaril.dev/mcp` and complete Silmaril login in the browser. The README has the per-client steps for Codex, ClickUp, and Cursor.
+Setup is URL-only for every client. Use `https://firewall-mcp.silmaril.dev/mcp` and complete Silmaril login in the browser. The README has the setup steps for each supported client.
 
 Silmaril operators must enable hosted client callbacks on the MCP server before ClickUp or Cursor can finish automatic registration. Adding the URL in the client does not change that allowlist.
 
