@@ -1,0 +1,38 @@
+name: OAuth client interop
+
+on:
+  deployment_status:
+  schedule:
+    - cron: '17 13 * * *'
+  workflow_dispatch:
+    inputs:
+      mcp-url:
+        description: Hosted MCP endpoint to probe
+        default: https://firewall-mcp.silmaril.dev/mcp
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    if: >-
+      github.event_name != 'deployment_status' ||
+      (github.event.deployment_status.state == 'success' &&
+      github.event.deployment.environment == 'Production')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.deployment.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm rebuild
+      - name: Authorize every advertised scope set as real MCP clients
+        env:
+          MCP_URL: ${{ inputs.mcp-url || 'https://firewall-mcp.silmaril.dev/mcp' }}
+        run: node --import tsx scripts/oauth-interop-probe.ts "$MCP_URL"

@@ -26,6 +26,7 @@ import { isAllowedOAuthRedirectUri } from './oauth-redirect-policy';
 import { publicBaseUrl } from './oauth-metadata';
 import { decodeUtf8, readBoundedBody } from './bounded-body';
 import {
+  clientScopePolicy,
   isOAuthClientRedirectUriAllowed,
   resolveOAuthClient,
   type OAuthClient,
@@ -74,6 +75,7 @@ const ClientRegistrationSchema = z.object({
   grant_types: z.array(z.string()),
   response_types: z.array(z.string()),
   scope: z.string().min(1),
+  default_scope: z.string().min(1).optional(),
   client_name: z.string().min(1),
   iat: z.number().int().nonnegative(),
   exp: z.number().int().positive(),
@@ -368,6 +370,7 @@ function signedClient(clientId: string, config: ServerConfig): OAuthClient {
     grantTypes: registration.grant_types,
     responseTypes: registration.response_types,
     scope: registration.scope,
+    defaultScope: registration.default_scope ?? registration.scope,
     source: 'dcr',
   };
 }
@@ -686,11 +689,14 @@ export async function handleAuthorizationRequest(
     );
   }
   try {
-    const requestedScopes = scopes(url.searchParams.get('scope') || client.scope);
     const registeredScopes = scopes(client.scope);
     const resourceScopes = resource === mcpResource(config, 'admin')
       ? ['firewalls:read']
       : upstream.scopes;
+    const requestedScopes = scopes(
+      url.searchParams.get('scope') ||
+      scopes(client.defaultScope).filter((scope) => resourceScopes.includes(scope)).join(' '),
+    );
     if (requestedScopes.length === 0 || requestedScopes.some((scope) =>
       !registeredScopes.includes(scope) || !resourceScopes.includes(scope))) {
       return redirectError(
@@ -1160,11 +1166,14 @@ export async function handleClientRegistrationRequest(
   }
   try {
     const upstream = await getFirewallMcpPublicConfig(config, req.signal);
-    const registeredScopes = scopes(
-      registration.scope ?? DEFAULT_AUTHORIZATION_SCOPES.join(' '),
+    const { scopes: registeredScopes, defaultScopes } = clientScopePolicy(
+      registration.scope,
+      upstream.scopes,
+      DEFAULT_AUTHORIZATION_SCOPES,
     );
     if (
       registeredScopes.length === 0 ||
+      defaultScopes.length === 0 ||
       registeredScopes.some((scope) => !upstream.scopes.includes(scope))
     ) {
       return invalidClientMetadata('scope must contain only supported Silmaril scopes.');
@@ -1177,6 +1186,7 @@ export async function handleClientRegistrationRequest(
       grant_types: registration.grant_types ?? [...SUPPORTED_GRANT_TYPES],
       response_types: registration.response_types ?? [...SUPPORTED_RESPONSE_TYPES],
       scope: registeredScopes.join(' '),
+      default_scope: defaultScopes.join(' '),
       client_name: registration.client_name ?? 'Silmaril Firewall MCP Client',
       iat: issuedAt,
       exp: issuedAt + REGISTRATION_MAX_AGE_MS,
@@ -1189,7 +1199,7 @@ export async function handleClientRegistrationRequest(
       grant_types: client.grant_types,
       response_types: client.response_types,
       token_endpoint_auth_method: SUPPORTED_TOKEN_ENDPOINT_AUTH_METHOD,
-      scope: client.scope,
+      scope: client.default_scope,
       client_name: client.client_name,
     }, { status: 201 });
   } catch (err) {

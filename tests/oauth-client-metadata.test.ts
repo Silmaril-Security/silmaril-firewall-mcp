@@ -154,6 +154,7 @@ test('CIMD resolution pins the validated public DNS answer and preserves signed 
       grantTypes: ['authorization_code'],
       responseTypes: ['code'],
       scope: 'firewalls:read',
+      defaultScope: 'firewalls:read',
       source: 'dcr',
     }),
   });
@@ -489,6 +490,7 @@ test('CIMD accepts unknown extensions without retaining them in the client proje
   assert.deepEqual(Object.keys(client).sort(), [
     'clientId',
     'clientName',
+    'defaultScope',
     'grantTypes',
     'redirectUris',
     'responseTypes',
@@ -534,10 +536,29 @@ test('CIMD applies RFC 7591 code-flow defaults and authorization-server scope po
     }),
   });
 
-  const client = await resolveOAuthClient(CLIENT_ID, options());
+  const client = await resolveOAuthClient(CLIENT_ID, {
+    ...options(),
+    supportedScopes: ['firewalls:read', 'metrics:read', 'findings:detail', 'payload:read'],
+    defaultScopes: ['firewalls:read', 'metrics:read', 'findings:read'],
+  });
   assert.deepEqual(client.grantTypes, ['authorization_code']);
   assert.deepEqual(client.responseTypes, ['code']);
-  assert.equal(client.scope, 'firewalls:read metrics:read');
+  assert.equal(client.scope, 'firewalls:read metrics:read findings:detail payload:read');
+  assert.equal(client.defaultScope, 'firewalls:read metrics:read');
+});
+
+test('CIMD declared scope caps both requestable and default scopes', async () => {
+  setOAuthClientMetadataDependenciesForTests({
+    resolve: async () => [PUBLIC_ADDRESS],
+    request: async () => response(metadata({ scope: 'metrics:read' })),
+  });
+
+  const client = await resolveOAuthClient(CLIENT_ID, {
+    ...options(),
+    supportedScopes: ['firewalls:read', 'metrics:read', 'findings:detail'],
+  });
+  assert.equal(client.scope, 'metrics:read');
+  assert.equal(client.defaultScope, 'metrics:read');
 });
 
 test('CIMD client IDs require HTTPS without credentials or fragments', async () => {
