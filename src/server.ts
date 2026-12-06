@@ -73,8 +73,8 @@ interface FindingTotalsPayload {
 
 const windowShape = {
   range: RangeSchema.optional().describe('Preset bounded time range. Defaults to 1d in firewall-ui.'),
-  startTime: z.string().datetime().optional().describe('Absolute window start. Must be paired with endTime.'),
-  endTime: z.string().datetime().optional().describe('Absolute window end. Must be paired with startTime.'),
+  startTime: z.iso.datetime({ offset: true }).optional().describe('Absolute window start. Must be paired with endTime.'),
+  endTime: z.iso.datetime({ offset: true }).optional().describe('Absolute window end. Must be paired with startTime.'),
 };
 
 const readOnlyAnnotations = {
