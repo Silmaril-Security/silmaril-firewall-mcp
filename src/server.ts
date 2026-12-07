@@ -71,10 +71,15 @@ interface FindingTotalsPayload {
   coverage?: unknown;
 }
 
+const absoluteWindowTime = z.union([
+  z.iso.datetime({ offset: true }),
+  z.iso.datetime({ offset: true, precision: -1 }),
+]);
+
 const windowShape = {
   range: RangeSchema.optional().describe('Preset bounded time range. Defaults to 1d in firewall-ui.'),
-  startTime: z.iso.datetime({ offset: true }).optional().describe('Absolute window start. Must be paired with endTime.'),
-  endTime: z.iso.datetime({ offset: true }).optional().describe('Absolute window end. Must be paired with startTime.'),
+  startTime: absoluteWindowTime.optional().describe('Absolute window start. Must be paired with endTime.'),
+  endTime: absoluteWindowTime.optional().describe('Absolute window end. Must be paired with startTime.'),
 };
 
 const readOnlyAnnotations = {

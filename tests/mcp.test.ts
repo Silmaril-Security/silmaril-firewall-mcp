@@ -1939,7 +1939,10 @@ test('metrics accepts and forwards absolute window bounds with UTC or numeric of
   const utcWindow = { startTime: '2026-11-01T05:00:00Z', endTime: '2026-11-01T06:00:00Z' };
   const offsetWindow = { startTime: '2026-11-01T10:30:00+05:30', endTime: '2026-11-01T01:00:00-05:00' };
 
-  for (const bounds of [utcWindow, offsetWindow]) {
+  const utcMinutes = { startTime: '2026-11-01T05:00Z', endTime: '2026-11-01T06:00Z' };
+  const offsetMinutes = { startTime: '2026-11-01T10:30+05:30', endTime: '2026-11-01T01:00-05:00' };
+
+  for (const bounds of [utcWindow, offsetWindow, utcMinutes, offsetMinutes]) {
     const result = await client.callTool({ name: 'get_metrics', arguments: bounds });
     assert.equal(result.isError, undefined);
     const query = new URL(upstreamCalls.at(-1)?.url ?? '').searchParams;
