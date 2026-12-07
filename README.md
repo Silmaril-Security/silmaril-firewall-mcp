@@ -165,7 +165,7 @@ Finding payloads, conversation captures, and trace text can contain attacker-con
 Most finding tools accept a bounded time window:
 
 - `range`: `5m`, `15m`, `30m`, `1h`, `3h`, `6h`, `12h`, `1d`, `3d`, `1w`, or `30d`.
-- `startTime` and `endTime`: absolute ISO timestamps, supplied together.
+- `startTime` and `endTime`: absolute ISO timestamps with a UTC or numeric offset, supplied together. Minute and second precision are accepted.
 
 Firewall selection tools accept optional `firewall_id` and `region`: `get_firewall`, `get_metrics`, `list_findings`, `list_suspicious_users`, `get_finding_totals`, `group_findings`, `get_investigation_packet`, `get_finding`, and `get_finding_trace`. Omit both to use the authenticated organization’s default logical firewall at Global scope. Supply `region` for regional health or post-attribution findings. Physical deployment IDs remain accepted, but responses use canonical logical firewall IDs and explicit region metadata. Organizations with multiple logical firewalls and no configured default receive `firewall_selection_required`. Conversation search, topic, and hydration tools accept optional `firewall_id` only; they do not accept `region`. `list_firewalls` and `get_schema` take neither.
 
