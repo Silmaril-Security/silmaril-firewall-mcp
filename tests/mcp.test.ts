@@ -2599,6 +2599,25 @@ test('rejects OAuth discovery without a configured public base URL', async () =>
   assert.equal(response.headers.get('www-authenticate'), null);
 });
 
+test('answers missing, invalid and revoked public credentials with 503 when supported scopes are unavailable', async () => {
+  installMockFetch();
+  publicConfigOverride = { enabled: false };
+  publicAccessAllowed = false;
+  for (const authorization of [undefined, 'Bearer not-a-token', `Bearer ${mcpAccessToken()}`]) {
+    const response = await handleMcpRequest(new Request('https://mcp.test/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(authorization ? { authorization } : {}),
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    }));
+    assert.equal(response.status, 503, authorization);
+    assert.equal((await response.json()).error.code, 'mcp_oauth_metadata_unavailable');
+    assert.equal(response.headers.get('www-authenticate'), null);
+  }
+});
+
 test('serves OAuth protected resource metadata from firewall-ui public config', async () => {
   installMockFetch();
 
