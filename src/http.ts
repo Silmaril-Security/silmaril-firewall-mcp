@@ -133,6 +133,26 @@ function withCors(response: Response, origin: string | null): Response {
   });
 }
 
+async function authenticationChallenge(
+  config: ServerConfig,
+  mode: McpResourceKind,
+  origin: string | null,
+  status: number,
+  code: string,
+  message: string,
+  error?: 'invalid_token',
+  signal?: AbortSignal,
+): Promise<Response> {
+  let challenge: string;
+  try {
+    challenge = await wwwAuthenticateHeader(config, mode, error, undefined, signal);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'MCP OAuth metadata is unavailable.';
+    return json(503, 'mcp_oauth_metadata_unavailable', detail, origin);
+  }
+  return json(status, code, message, origin, { 'www-authenticate': challenge });
+}
+
 function allowedOrigin(req: Request, config: ServerConfig): { ok: true; origin: string | null } | { ok: false; origin: string | null } {
   const origin = req.headers.get('origin');
   if (!origin) return { ok: true, origin: null };
@@ -284,30 +304,17 @@ export async function handleMcpRequest(
 
   const token = bearerToken(req);
   if (!token) {
-    let challenge: string;
-    try {
-      challenge = wwwAuthenticateHeader(config, mode);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'MCP OAuth metadata is unavailable.';
-      return json(503, 'mcp_oauth_metadata_unavailable', message, origin.origin);
-    }
-
-    return json(401, 'token_missing', 'Missing bearer token.', origin.origin, {
-      'www-authenticate': challenge,
-    });
+    return authenticationChallenge(config, mode, origin.origin, 401, 'token_missing', 'Missing bearer token.', undefined, req.signal);
   }
 
   let credential: McpCredential;
   try {
     credential = validateMcpAccessToken(token, mode, config);
   } catch (err) {
-    const message = err instanceof McpCredentialError
-      ? err.message
-      : 'Bearer token validation is unavailable.';
-    const status = err instanceof McpCredentialError ? 401 : 503;
-    return json(status, status === 401 ? 'token_invalid' : 'token_validation_unavailable', message, origin.origin, status === 401 ? {
-      'www-authenticate': wwwAuthenticateHeader(config, mode, 'invalid_token'),
-    } : undefined);
+    if (!(err instanceof McpCredentialError)) {
+      return json(503, 'token_validation_unavailable', 'Bearer token validation is unavailable.', origin.origin);
+    }
+    return authenticationChallenge(config, mode, origin.origin, 401, 'token_invalid', err.message, 'invalid_token', req.signal);
   }
 
   let transportRequest = req;
@@ -331,7 +338,7 @@ export async function handleMcpRequest(
   const missingScopes = scopes.filter((scope) => !credential.scopes.includes(scope));
   if (missingScopes.length > 0) {
     return json(403, 'insufficient_scope', `Required scope: ${missingScopes.join(' ')}.`, origin.origin, {
-      'www-authenticate': wwwAuthenticateHeader(
+      'www-authenticate': await wwwAuthenticateHeader(
         config,
         mode,
         'insufficient_scope',
@@ -355,10 +362,9 @@ export async function handleMcpRequest(
       principal = await assertPublicAccess(credential, config, req.signal);
     } catch (err) {
       if (err instanceof FirewallApiError) {
-        const headers = err.status === 401 ? {
-          'www-authenticate': wwwAuthenticateHeader(config, mode, 'invalid_token'),
-        } : undefined;
-        return json(err.status, err.code, err.message, origin.origin, headers);
+        return err.status === 401
+          ? authenticationChallenge(config, mode, origin.origin, err.status, err.code, err.message, 'invalid_token', req.signal)
+          : json(err.status, err.code, err.message, origin.origin);
       }
       return json(503, 'mcp_access_validation_unavailable', 'MCP access validation is unavailable.', origin.origin);
     }

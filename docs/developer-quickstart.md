@@ -143,8 +143,9 @@ disabled on every credential-bearing server-to-server request.
 When a client omits `scope` from its registration or CIMD document, an
 authorization request without `scope` receives aggregate scopes only:
 `firewalls:read`, `metrics:read`, and `findings:read`. That client may still
-request any scope the resource advertises, which is how Claude Code requests
-`scopes_supported` and how step-up adds detail access. A declared `scope` is the
+request any scope the resource advertises. The public `401` challenge names
+every supported scope, which is how Claude Code requests detail access at first
+login, and step-up adds detail access to narrower credentials. A declared `scope` is the
 ceiling for that client. Step-up challenges list the credential's current scopes
 plus the missing ones so clients that re-authorize with exactly the challenged
 scopes keep their existing access. `get_finding` requires explicit `findings:detail` and `payload:read`. `get_finding_trace` and `get_conversation` require explicit `trace:read`. `search_conversations`, `list_conversation_topics`, and `get_conversation_topic` require explicit `conversations:read`. If registration omits `grant_types`, the server records both `authorization_code` and `refresh_token`. Refresh credentials are

@@ -1,8 +1,5 @@
 import type { ServerConfig } from './config';
-import {
-  DEFAULT_AUTHORIZATION_SCOPES,
-  getFirewallMcpPublicConfig,
-} from './firewall-ui-config';
+import { getFirewallMcpPublicConfig } from './firewall-ui-config';
 
 function json(payload: unknown, init?: ResponseInit): Response {
   return new Response(JSON.stringify(payload), {
@@ -32,13 +29,15 @@ export function protectedResourceMetadataUrl(
   return new URL(path, publicBaseUrl(config)).toString();
 }
 
-export function wwwAuthenticateHeader(
+export async function wwwAuthenticateHeader(
   config: ServerConfig,
   kind: McpResourceKind = 'public',
   error?: 'invalid_token' | 'insufficient_scope',
   requiredScopes?: readonly string[],
-): string {
-  const scopes = requiredScopes ?? (kind === 'admin' ? ['firewalls:read'] : DEFAULT_AUTHORIZATION_SCOPES);
+  signal?: AbortSignal,
+): Promise<string> {
+  const scopes = requiredScopes
+    ?? (kind === 'admin' ? ['firewalls:read'] : (await getFirewallMcpPublicConfig(config, signal)).scopes);
   const parts = [
     'Bearer',
     `resource_metadata="${protectedResourceMetadataUrl(config, kind)}"`,
