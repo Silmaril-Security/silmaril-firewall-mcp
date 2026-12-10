@@ -998,10 +998,10 @@ function installMockFetch() {
         },
         finding: {
           evidence_id: 'tenant-a-prod-us-west-2:qa-custom-001',
-          riskClass: 'refund_fraud',
-          outcomeKind: 'custom',
+          risk_class: 'refund_fraud',
+          outcome_kind: 'custom',
           outcomes: { refund_fraud: 'Fabricated non-delivery claims or altered receipts.' },
-          outcomesSha256: null,
+          outcomes_sha256: null,
         },
         nearby_metrics: { invocations: 4 },
         trace: { available: false },
@@ -1020,10 +1020,10 @@ function installMockFetch() {
         },
         finding: {
           evidence_id: 'tenant-a-prod-us-west-2:qa-custom-001',
-          riskClass: 'refund_fraud',
-          outcomeKind: 'custom',
+          risk_class: 'refund_fraud',
+          outcome_kind: 'custom',
           outcomes: { refund_fraud: 'Fabricated non-delivery claims or altered receipts.' },
-          outcomesSha256: null,
+          outcomes_sha256: null,
         },
       });
     }
@@ -4454,8 +4454,8 @@ test('custom outcome findings keep their kind and evaluated prompts through get_
   process.env.MCP_AUDIT_URL = 'https://audit.test/events';
   const { client } = await connectedClient();
   const expected = {
-    riskClass: 'refund_fraud',
-    outcomeKind: 'custom',
+    risk_class: 'refund_fraud',
+    outcome_kind: 'custom',
     outcomes: { refund_fraud: 'Fabricated non-delivery claims or altered receipts.' },
   };
 
@@ -4470,7 +4470,7 @@ test('custom outcome findings keep their kind and evaluated prompts through get_
   assert.equal(finding.isError, undefined);
   assert.deepEqual(
     (finding.structuredContent as { finding: Record<string, unknown> }).finding,
-    { evidence_id: 'tenant-a-prod-us-west-2:qa-custom-001', ...expected, outcomesSha256: null },
+    { evidence_id: 'tenant-a-prod-us-west-2:qa-custom-001', ...expected, outcomes_sha256: null },
   );
 
   const packet = await client.callTool({
@@ -4485,7 +4485,7 @@ test('custom outcome findings keep their kind and evaluated prompts through get_
   };
   assert.deepEqual(
     packetContent.finding,
-    { evidence_id: 'tenant-a-prod-us-west-2:qa-custom-001', ...expected, outcomesSha256: null },
+    { evidence_id: 'tenant-a-prod-us-west-2:qa-custom-001', ...expected, outcomes_sha256: null },
   );
   assert.deepEqual(packetContent.nearby_metrics, { invocations: 4 });
   assert.deepEqual(packetContent.trace, { available: false });
