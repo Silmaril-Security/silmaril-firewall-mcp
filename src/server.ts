@@ -44,7 +44,19 @@ const AbuseCategorySchema = z.enum([
   'model_distillation',
   'other_harmful_attempt',
 ]);
-const RiskClassSchema = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/);
+const RiskClassSentinels = new Set([
+  'clean',
+  'unknown',
+  'benign',
+  'unknown_detection',
+  'untriaged_detection',
+  'guardrail_allowed',
+  'guardrail_blocked',
+  'guardrail_would_block',
+  'guardrail_held',
+]);
+const RiskClassSchema = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/)
+  .refine((value) => !RiskClassSentinels.has(value), 'riskClass must be an outcome, not a triage or flow sentinel.');
 const MetadataKeyRe = /^[A-Za-z0-9_.-]+$/;
 const MetadataMaxDepth = 6;
 const MetadataConditionSchema = z.object({

@@ -4434,8 +4434,12 @@ test('finding tools forward an open riskClass filter to firewall-ui endpoints', 
 test('riskClass accepts only outcome slugs', async () => {
   process.env.MCP_RATE_LIMIT_BURST = '100';
   const { client } = await connectedClient();
+  const sentinels = [
+    'clean', 'unknown', 'benign', 'unknown_detection', 'untriaged_detection',
+    'guardrail_allowed', 'guardrail_blocked', 'guardrail_would_block', 'guardrail_held',
+  ];
 
-  for (const riskClass of ['Refund_fraud', 'refund-fraud', '_refund', '', 'x'.repeat(65), [], Array(33).fill('refund_fraud')]) {
+  for (const riskClass of ['Refund_fraud', 'refund-fraud', '_refund', '', 'x'.repeat(65), [], Array(33).fill('refund_fraud'), ...sentinels, ['refund_fraud', 'guardrail_blocked']]) {
     for (const name of ['list_findings', 'get_finding_totals', 'group_findings']) {
       const result = await client.callTool({
         name,
