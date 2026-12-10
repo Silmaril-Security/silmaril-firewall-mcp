@@ -990,6 +990,44 @@ function installMockFetch() {
       });
     }
 
+    if (url.pathname === '/api/mcp/v1/firewalls/tenant-a-prod-us-west-2/findings/qa-custom-001/investigation-packet') {
+      return json({
+        firewall: {
+          firewall_id: 'tenant-a-prod-us-west-2',
+          data_scope: scopeAttestation('tenant-a-prod-us-west-2'),
+        },
+        finding: {
+          evidence_id: 'tenant-a-prod-us-west-2:qa-custom-001',
+          riskClass: 'refund_fraud',
+          outcomeKind: 'custom',
+          outcomes: { refund_fraud: 'Fabricated non-delivery claims or altered receipts.' },
+          outcomesSha256: null,
+        },
+        nearby_metrics: { invocations: 4 },
+        trace: { available: false },
+      });
+    }
+
+    if (url.pathname === '/api/mcp/v1/firewalls/tenant-a-prod-us-west-2/findings/qa-custom-001') {
+      return json({
+        firewall: {
+          firewall_id: 'tenant-a-prod-us-west-2',
+          data_scope: scopeAttestation(
+            'tenant-a-prod-us-west-2',
+            findingScopeTenant,
+            findingScopeKind,
+          ),
+        },
+        finding: {
+          evidence_id: 'tenant-a-prod-us-west-2:qa-custom-001',
+          riskClass: 'refund_fraud',
+          outcomeKind: 'custom',
+          outcomes: { refund_fraud: 'Fabricated non-delivery claims or altered receipts.' },
+          outcomesSha256: null,
+        },
+      });
+    }
+
     if (url.pathname === '/api/mcp/v1/firewalls/tenant-a-prod-us-west-2/findings/missing-finding') {
       return json({ error: { code: 'finding_not_found', message: 'Finding not found.' } }, { status: 404 });
     }
@@ -4352,6 +4390,105 @@ test('finding tools forward owner, triage, and metadata filters to firewall-ui e
   assert.equal(lastUrl.searchParams.get('apiKeyOwner'), 'payments-agent');
   assert.equal(lastUrl.searchParams.get('apiKeyOwnerMode'), 'trusted_alias');
   assert.deepEqual(lastUrl.searchParams.getAll('meta'), ['stage=prod', 'silmaril.request_id=req-123']);
+});
+
+test('finding tools forward an open riskClass filter to firewall-ui endpoints', async () => {
+  process.env.MCP_RATE_LIMIT_BURST = '100';
+  const { client } = await connectedClient();
+  const forwarded = () => new URL(upstreamCalls.at(-1)?.url ?? '').searchParams.getAll('riskClass');
+
+  const totals = await client.callTool({
+    name: 'get_finding_totals',
+    arguments: { firewall_id: 'tenant-a-prod-us-west-2', riskClass: 'refund_fraud' },
+  });
+  assert.equal(totals.isError, undefined);
+  assert.deepEqual(forwarded(), ['refund_fraud']);
+
+  const findings = await client.callTool({
+    name: 'list_findings',
+    arguments: { firewall_id: 'tenant-a-prod-us-west-2', riskClass: ['constructor', 'secret_exposure'] },
+  });
+  assert.equal(findings.isError, undefined);
+  assert.deepEqual(forwarded(), ['constructor', 'secret_exposure']);
+
+  const grouped = await client.callTool({
+    name: 'group_findings',
+    arguments: { firewall_id: 'tenant-a-prod-us-west-2', by: 'class', riskClass: ['refund_fraud'] },
+  });
+  assert.equal(grouped.isError, undefined);
+  assert.deepEqual(forwarded(), ['refund_fraud']);
+
+  const before = upstreamCalls.length;
+  const byTriage = await client.callTool({
+    name: 'group_findings',
+    arguments: { firewall_id: 'tenant-a-prod-us-west-2', by: 'triage', riskClass: 'refund_fraud' },
+  });
+  assert.equal(byTriage.isError, undefined);
+  const triageCalls = upstreamCalls.slice(before).filter((call) => new URL(call.url).pathname.endsWith('/findings/totals'));
+  assert.equal(triageCalls.length, 3);
+  for (const call of triageCalls) {
+    assert.deepEqual(new URL(call.url).searchParams.getAll('riskClass'), ['refund_fraud']);
+  }
+});
+
+test('riskClass accepts only outcome slugs', async () => {
+  process.env.MCP_RATE_LIMIT_BURST = '100';
+  const { client } = await connectedClient();
+
+  for (const riskClass of ['Refund_fraud', 'refund-fraud', '_refund', '', 'x'.repeat(65), [], Array(33).fill('refund_fraud')]) {
+    for (const name of ['list_findings', 'get_finding_totals', 'group_findings']) {
+      const result = await client.callTool({
+        name,
+        arguments: {
+          firewall_id: 'tenant-a-prod-us-west-2',
+          ...(name === 'group_findings' ? { by: 'class' } : {}),
+          riskClass,
+        },
+      });
+      assert.equal(result.isError, true, `${name} accepted ${JSON.stringify(riskClass).slice(0, 40)}`);
+    }
+  }
+});
+
+test('custom outcome findings keep their kind and evaluated prompts through get_finding and get_investigation_packet', async () => {
+  process.env.MCP_AUDIT_URL = 'https://audit.test/events';
+  const { client } = await connectedClient();
+  const expected = {
+    riskClass: 'refund_fraud',
+    outcomeKind: 'custom',
+    outcomes: { refund_fraud: 'Fabricated non-delivery claims or altered receipts.' },
+  };
+
+  const finding = await client.callTool({
+    name: 'get_finding',
+    arguments: {
+      firewall_id: 'tenant-a-prod-us-west-2',
+      finding_id: 'qa-custom-001',
+      reason: 'Checking the evaluated custom rule prompt.',
+    },
+  });
+  assert.equal(finding.isError, undefined);
+  assert.deepEqual(
+    (finding.structuredContent as { finding: Record<string, unknown> }).finding,
+    { evidence_id: 'tenant-a-prod-us-west-2:qa-custom-001', ...expected, outcomesSha256: null },
+  );
+
+  const packet = await client.callTool({
+    name: 'get_investigation_packet',
+    arguments: { firewall_id: 'tenant-a-prod-us-west-2', finding_id: 'qa-custom-001' },
+  });
+  assert.equal(packet.isError, undefined);
+  const packetContent = packet.structuredContent as {
+    finding: Record<string, unknown>;
+    nearby_metrics: unknown;
+    trace: unknown;
+  };
+  assert.deepEqual(
+    packetContent.finding,
+    { evidence_id: 'tenant-a-prod-us-west-2:qa-custom-001', ...expected, outcomesSha256: null },
+  );
+  assert.deepEqual(packetContent.nearby_metrics, { invocations: 4 });
+  assert.deepEqual(packetContent.trace, { available: false });
 });
 
 test('finding owner selector is one non-empty string and is not exposed elsewhere', async () => {
