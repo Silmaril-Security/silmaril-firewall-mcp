@@ -145,7 +145,7 @@ Count false positives for your-firewall-id over the last 7 days.
 - `group_findings` aggregates findings by hook, tool, class, or triage verdict.
 - `list_findings` searches findings with compact previews, triage filters, metadata filters, and pagination.
 - `list_suspicious_users` ranks suspicious users from true-positive abuse evidence, derived abuse categories, bot-farming correlation signals, minimized evidence handles, and diagnostics.
-- `get_investigation_packet` gathers compact non-payload evidence for one finding. For a custom outcome it includes `outcomeKind` and the evaluated rule prompts in `outcomes`.
+- `get_investigation_packet` gathers compact non-payload evidence for one finding. For a custom outcome it includes `outcomeKind` and the evaluated rule prompts in `outcomes`. When the runtime had to trim the prompts to keep the finding within its size limit, `outcomes` is absent and `outcomesSha256` identifies the rule set that was evaluated.
 - `search_conversations` finds approximate tenant-scoped conversation matches from a natural-language query.
 - `list_conversation_topics` lists tenant-isolated stable and emerging topics, daily trends, coverage, and bounded representatives.
 - `get_conversation_topic` reads one topic's lineage and paginated primary or secondary conversation membership.

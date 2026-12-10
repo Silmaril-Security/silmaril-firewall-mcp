@@ -882,7 +882,7 @@ export function createFirewallMcpServer(
 
   server.registerTool('get_investigation_packet', {
     title: 'Get Investigation Packet',
-    description: 'Read compact non-payload evidence for reconstructing one finding: handles, previews, metrics window, runtime metadata, trace availability, and, for a custom outcome, its kind and the evaluated rule prompts.',
+    description: 'Read compact non-payload evidence for reconstructing one finding: handles, previews, metrics window, runtime metadata, trace availability, and, for a custom outcome, its kind and the evaluated rule prompts, or outcomesSha256 alone when the runtime trimmed the prompts to fit its finding size limit.',
     inputSchema: z.object({
       ...firewallSelectionShape,
       finding_id: FirewalledIdSchema,
@@ -1004,7 +1004,7 @@ export function createFirewallMcpServer(
 
   server.registerTool('get_finding', {
     title: 'Get Finding',
-    description: 'Read a full authorized finding evidence bundle, including the outcome kind and evaluated custom rule prompts when the finding has them. Requires explicit reason and upstream detail/payload scopes.',
+    description: 'Read a full authorized finding evidence bundle, including the outcome kind and evaluated custom rule prompts when the finding has them (outcomesSha256 alone when the runtime trimmed the prompts). Requires explicit reason and upstream detail/payload scopes.',
     inputSchema: z.object({
       ...firewallSelectionShape,
       finding_id: FirewalledIdSchema,
