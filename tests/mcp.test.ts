@@ -2397,7 +2397,8 @@ test('rejects invalid Origin before MCP handling', async () => {
   assert.equal((await response.json()).error.code, 'origin_forbidden');
 });
 
-test('requires bearer auth on MCP requests', async () => {
+test('requires bearer auth on MCP requests and challenges for every advertised scope', async () => {
+  installMockFetch();
   const response = await handleMcpRequest(new Request('https://mcp.test/mcp', {
     method: 'POST',
     headers: {
@@ -2412,7 +2413,11 @@ test('requires bearer auth on MCP requests', async () => {
   const challenge = response.headers.get('www-authenticate') ?? '';
   assert.match(challenge, /^Bearer /);
   assert.match(challenge, /resource_metadata="https:\/\/mcp\.test\/\.well-known\/oauth-protected-resource\/mcp"/);
-  assert.match(challenge, /scope="firewalls:read metrics:read findings:read"/);
+  const resourceMetadata = await (await fetch('https://mcp.test/.well-known/oauth-protected-resource/mcp')).json();
+  assert.deepEqual(
+    sortedScopes(/scope="([^"]*)"/.exec(challenge)?.[1]),
+    sortedScopes(resourceMetadata.scopes_supported.join(' ')),
+  );
 });
 
 test('rejects malformed or direct upstream bearer tokens before MCP processing', async () => {
@@ -2430,7 +2435,10 @@ test('rejects malformed or direct upstream bearer tokens before MCP processing',
     assert.equal((await response.json()).error.code, 'token_invalid');
     assert.match(response.headers.get('www-authenticate') ?? '', /error="invalid_token"/);
   }
-  assert.equal(upstreamCalls.length, 0);
+  assert.deepEqual(
+    upstreamCalls.map((call) => new URL(call.url).pathname),
+    ['/api/mcp/v1/config'],
+  );
 });
 
 test('rejects valid tokens for a different MCP resource', async () => {
@@ -2464,7 +2472,7 @@ test('rejects a revoked downstream credential at the HTTP boundary before MCP ha
   assert.match(response.headers.get('www-authenticate') ?? '', /error="invalid_token"/);
   assert.deepEqual(
     upstreamCalls.map((call) => new URL(call.url).pathname),
-    ['/api/mcp/v1/principal'],
+    ['/api/mcp/v1/principal', '/api/mcp/v1/config'],
   );
 });
 
@@ -2589,6 +2597,25 @@ test('rejects OAuth discovery without a configured public base URL', async () =>
   assert.equal(response.status, 503);
   assert.equal((await response.json()).error.code, 'mcp_oauth_metadata_unavailable');
   assert.equal(response.headers.get('www-authenticate'), null);
+});
+
+test('answers missing, invalid and revoked public credentials with 503 when supported scopes are unavailable', async () => {
+  installMockFetch();
+  publicConfigOverride = { enabled: false };
+  publicAccessAllowed = false;
+  for (const authorization of [undefined, 'Bearer not-a-token', `Bearer ${mcpAccessToken()}`]) {
+    const response = await handleMcpRequest(new Request('https://mcp.test/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(authorization ? { authorization } : {}),
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    }));
+    assert.equal(response.status, 503, authorization);
+    assert.equal((await response.json()).error.code, 'mcp_oauth_metadata_unavailable');
+    assert.equal(response.headers.get('www-authenticate'), null);
+  }
 });
 
 test('serves OAuth protected resource metadata from firewall-ui public config', async () => {
@@ -3801,6 +3828,7 @@ test('OAuth interop probe reports each refused client and scope combination', as
   serveClaudeCodeClientMetadata({ scope: 'firewalls:read metrics:read findings:read' });
   const result = await probeOAuthInterop('https://mcp.test/mcp');
   assert.deepEqual(result.failures, [
+    '401 challenge',
     'protected resource scopes_supported',
     'authorization server scopes_supported',
     'single scope findings:detail',
@@ -3855,18 +3883,18 @@ test('MCP SDK sign-in without a challenge requests advertised scopes through Cla
   );
 });
 
-test('MCP SDK steps a Claude Code CIMD grant up from the default challenge to finding detail', async () => {
+function claudeCodeSdkHarness() {
   process.env.MCP_AUDIT_URL = 'https://audit.test/events';
   process.env.MCP_RATE_LIMIT_BURST = '20';
   installMockFetch();
   serveClaudeCodeClientMetadata();
-  upstreamGrantedScope = undefined;
   const provider = new RecordingOAuthClientProvider();
   const transport = () => new StreamableHTTPClientTransport(new URL('https://mcp.test/mcp'), {
     authProvider: provider,
     requestInit: { headers: { origin: 'https://codex.test' } },
     fetch: globalThis.fetch,
   });
+  const client = () => new Client({ name: 'claude-code', version: '0.0.0' }, legacyClientOptions());
   const approveLatest = async (pending: StreamableHTTPClientTransport) => {
     const flow = await followAuthorization(provider.authorizationUrls.at(-1)!);
     assert.equal(flow.upstreamAuthorization.origin, 'https://tenant.example.auth0.com', flow.upstreamAuthorization.toString());
@@ -3875,7 +3903,17 @@ test('MCP SDK steps a Claude Code CIMD grant up from the default challenge to fi
       flow.callbackLocation?.searchParams.get('iss') ?? undefined,
     );
   };
-  const getFinding = (client: Client) => client.callTool({
+  const signIn = async () => {
+    const pending = transport();
+    await assert.rejects(client().connect(pending), UnauthorizedError);
+    const resourceMetadata = await (await fetch('https://mcp.test/.well-known/oauth-protected-resource/mcp')).json();
+    assert.deepEqual(
+      sortedScopes(provider.authorizationUrls[0].searchParams.get('scope')),
+      sortedScopes(resourceMetadata.scopes_supported.join(' ')),
+    );
+    await approveLatest(pending);
+  };
+  const getFinding = (connected: Client) => connected.callTool({
     name: 'get_finding',
     arguments: {
       firewall_id: 'tenant-a-prod-us-west-2',
@@ -3883,33 +3921,43 @@ test('MCP SDK steps a Claude Code CIMD grant up from the default challenge to fi
       reason: 'Investigating alert evidence citation.',
     },
   });
+  return { provider, transport, client, approveLatest, signIn, getFinding };
+}
 
-  const signIn = transport();
-  await assert.rejects(
-    new Client({ name: 'claude-code', version: '0.0.0' }, legacyClientOptions()).connect(signIn),
-    UnauthorizedError,
-  );
-  assert.deepEqual(
-    sortedScopes(provider.authorizationUrls[0].searchParams.get('scope')),
-    sortedScopes(DEFAULT_AUTHORIZATION_SCOPES.join(' ')),
-  );
-  await approveLatest(signIn);
+test('MCP SDK signs a Claude Code CIMD grant in at every advertised scope from the first challenge', async () => {
+  const harness = claudeCodeSdkHarness();
+  upstreamGrantedScope = undefined;
+  await harness.signIn();
 
-  const stepUp = transport();
-  const client = new Client({ name: 'claude-code', version: '0.0.0' }, legacyClientOptions());
+  const client = harness.client();
+  await client.connect(harness.transport());
+  const detail = await harness.getFinding(client);
+  assert.equal(detail.isError, undefined, JSON.stringify(detail.structuredContent));
+  assert.equal(harness.provider.authorizationUrls.length, 1);
+  await client.close();
+});
+
+test('MCP SDK steps a narrower Claude Code CIMD grant up to finding detail', async () => {
+  const harness = claudeCodeSdkHarness();
+  upstreamGrantedScope = `${DEFAULT_AUTHORIZATION_SCOPES.join(' ')} offline_access`;
+  await harness.signIn();
+  upstreamGrantedScope = undefined;
+
+  const stepUp = harness.transport();
+  const client = harness.client();
   await client.connect(stepUp);
-  await assert.rejects(getFinding(client), UnauthorizedError);
-  assert.equal(provider.authorizationUrls.length, 2);
+  await assert.rejects(harness.getFinding(client), UnauthorizedError);
+  assert.equal(harness.provider.authorizationUrls.length, 2);
   assert.deepEqual(
-    sortedScopes(provider.authorizationUrls[1].searchParams.get('scope')),
+    sortedScopes(harness.provider.authorizationUrls[1].searchParams.get('scope')),
     sortedScopes(`${DEFAULT_AUTHORIZATION_SCOPES.join(' ')} findings:detail payload:read`),
   );
-  await approveLatest(stepUp);
+  await harness.approveLatest(stepUp);
   await client.close();
 
-  const detailClient = new Client({ name: 'claude-code', version: '0.0.0' }, legacyClientOptions());
-  await detailClient.connect(transport());
-  const detail = await getFinding(detailClient);
+  const detailClient = harness.client();
+  await detailClient.connect(harness.transport());
+  const detail = await harness.getFinding(detailClient);
   assert.equal(detail.isError, undefined, JSON.stringify(detail.structuredContent));
   const list = await detailClient.callTool({ name: 'list_firewalls', arguments: {} });
   assert.equal(list.isError, undefined, JSON.stringify(list.structuredContent));
