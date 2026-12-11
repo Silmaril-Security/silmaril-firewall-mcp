@@ -62,14 +62,14 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
   return chunks.join('');
 }
 
-export async function firewallGetJson<T>({
+function firewallGet({
   path,
   token,
   config,
   signal,
   timeoutMs,
-}: FirewallRequestOptions): Promise<T> {
-  const response = await fetch(joinPath(config.firewallUiBaseUrl, path), {
+}: FirewallRequestOptions): Promise<Response> {
+  return fetch(joinPath(config.firewallUiBaseUrl, path), {
     method: 'GET',
     headers: {
       accept: 'application/json',
@@ -83,28 +83,17 @@ export async function firewallGetJson<T>({
     ]),
   });
 
-  const text = await readBoundedText(response, config.maxResponseBytes);
-  let parsed: unknown = null;
-  if (text.length > 0) {
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new FirewallApiError(response.status, 'upstream_invalid_json', 'firewall-ui returned invalid JSON.');
-    }
-  }
+}
 
-  if (!response.ok) {
-    const error = parsed && typeof parsed === 'object' && 'error' in parsed
-      ? (parsed as { error?: { code?: unknown; message?: unknown } }).error
-      : null;
-    throw new FirewallApiError(
-      response.status,
-      typeof error?.code === 'string' ? error.code : 'upstream_error',
-      typeof error?.message === 'string' ? error.message : 'firewall-ui request failed.',
-    );
-  }
+export async function firewallGetJson<T>(options: FirewallRequestOptions): Promise<T> {
+  return readJsonResponse<T>(await firewallGet(options), options.config.maxResponseBytes);
+}
 
-  return parsed as T;
+export async function firewallGetNoContent(options: FirewallRequestOptions): Promise<void> {
+  const response = await firewallGet(options);
+  if (response.status !== 204) {
+    await readJsonResponse(response, options.config.maxResponseBytes);
+  }
 }
 
 export async function firewallPostJson<T>({
@@ -130,15 +119,20 @@ export async function firewallPostJson<T>({
       AbortSignal.timeout(timeoutMs ?? config.upstreamTimeoutMs),
     ]),
   });
-  const text = await readBoundedText(response, config.maxResponseBytes);
+  return readJsonResponse<T>(response, config.maxResponseBytes);
+}
+
+async function readJsonResponse<T>(response: Response, maxResponseBytes: number): Promise<T> {
+  const text = await readBoundedText(response, maxResponseBytes);
   let parsed: unknown = null;
-  if (text.length > 0) {
+  if (response.ok || text.length > 0) {
     try {
       parsed = JSON.parse(text);
     } catch {
       throw new FirewallApiError(response.status, 'upstream_invalid_json', 'firewall-ui returned invalid JSON.');
     }
   }
+
   if (!response.ok) {
     const error = parsed && typeof parsed === 'object' && 'error' in parsed
       ? (parsed as { error?: { code?: unknown; message?: unknown } }).error
@@ -149,6 +143,7 @@ export async function firewallPostJson<T>({
       typeof error?.message === 'string' ? error.message : 'firewall-ui request failed.',
     );
   }
+
   return parsed as T;
 }
 

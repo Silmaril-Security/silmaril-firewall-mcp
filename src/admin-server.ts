@@ -1,7 +1,7 @@
 import { McpServer, type ServerContext } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import type { ServerConfig } from './config';
-import { FirewallApiError, firewallGetJson, pathWithQuery } from './firewall-ui-client';
+import { FirewallApiError, firewallGetJson, firewallGetNoContent, pathWithQuery } from './firewall-ui-client';
 import { downstreamToken } from './auth-context';
 
 const ActivityRangeSchema = z.enum(['1d', '7d', '30d', '90d']);
@@ -63,7 +63,7 @@ export async function assertAdminAccess(
   config: ServerConfig,
   signal?: AbortSignal,
 ): Promise<void> {
-  await firewallGetJson({
+  await firewallGetNoContent({
     path: '/api/mcp/v1/admin/access',
     token: tokenValue,
     config,

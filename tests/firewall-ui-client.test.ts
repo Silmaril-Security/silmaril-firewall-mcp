@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readConfig } from '../src/config';
-import { FirewallApiError, firewallGetJson } from '../src/firewall-ui-client';
+import { FirewallApiError, firewallGetJson, firewallGetNoContent, firewallPostJson } from '../src/firewall-ui-client';
 
 test('declared oversized responses cancel the upstream body', async (t) => {
   const config = readConfigForLocalTest();
@@ -47,6 +47,39 @@ test('streamed oversized responses keep the size error when cancellation fails',
       && err.code === 'upstream_response_too_large',
   );
   assert.equal(cancelled, true);
+});
+
+for (const [method, request] of [
+  ['GET', firewallGetJson],
+  ['POST', firewallPostJson],
+] as const) {
+  test(`${method} rejects missing JSON on successful upstream responses`, async (t) => {
+    const config = readConfigForLocalTest();
+    t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }));
+    await assert.rejects(
+      request({ path: '/firewalls', token: 'test-token', config, body: {} }),
+      (error) => error instanceof FirewallApiError
+        && error.status === 204
+        && error.code === 'upstream_invalid_json',
+    );
+  });
+
+  test(`${method} preserves upstream status when an unsuccessful response has no body`, async (t) => {
+    const config = readConfigForLocalTest();
+    t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+    await assert.rejects(
+      request({ path: '/firewalls', token: 'test-token', config, body: {} }),
+      (error) => error instanceof FirewallApiError
+        && error.status === 503
+        && error.code === 'upstream_error',
+    );
+  });
+}
+
+test('status-only GET accepts a 204 response', async (t) => {
+  const config = readConfigForLocalTest();
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }));
+  await firewallGetNoContent({ path: '/api/mcp/v1/admin/access', token: 'test-token', config });
 });
 
 function readConfigForLocalTest() {
