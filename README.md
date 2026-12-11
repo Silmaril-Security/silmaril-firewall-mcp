@@ -145,12 +145,12 @@ Count false positives for your-firewall-id over the last 7 days.
 - `group_findings` aggregates findings by hook, tool, class, or triage verdict.
 - `list_findings` searches findings with compact previews, triage filters, metadata filters, and pagination.
 - `list_suspicious_users` ranks suspicious users from true-positive abuse evidence, derived abuse categories, bot-farming correlation signals, minimized evidence handles, and diagnostics.
-- `get_investigation_packet` gathers compact non-payload evidence for one finding.
+- `get_investigation_packet` gathers compact non-payload evidence for one finding. For a custom outcome it includes `outcome_kind` and the evaluated rule prompts in `outcomes`. When the runtime had to trim the prompts to keep the finding within its size limit, `outcomes` is null and `outcomes_sha256` identifies the rule set that was evaluated.
 - `search_conversations` finds approximate tenant-scoped conversation matches from a natural-language query.
 - `list_conversation_topics` lists tenant-isolated stable and emerging topics, daily trends, coverage, and bounded representatives.
 - `get_conversation_topic` reads one topic's lineage and paginated primary or secondary conversation membership.
 - `get_conversation` performs the deliberate audited read of one bounded page of a matched conversation. When `complete` is false, call it again with `next_cursor` as `cursor`; this preserves lossless pagination without aggregating an unbounded transcript into one MCP response.
-- `get_finding` retrieves a full finding evidence bundle when detail is needed and your account has detail access.
+- `get_finding` retrieves a full finding evidence bundle when detail is needed and your account has detail access, with the same custom outcome fields.
 - `get_finding_trace` retrieves trace evidence when available and your account has trace access.
 
 Start with aggregate and search tools. Use `get_conversation`, `get_finding`, or `get_finding_trace` only when compact evidence is not enough.
@@ -172,6 +172,8 @@ Firewall selection tools accept optional `firewall_id` and `region`: `get_firewa
 Global finding views include historical rows that predate trusted source-endpoint attribution. Regional finding views begin at the attribution rollout boundary; the response coverage metadata discloses this boundary, and historical regions are never inferred or backfilled.
 
 `list_findings`, `get_finding_totals`, `group_findings`, and `list_suspicious_users` accept `metadata` as an array of `{ "key": "...", "value": "..." }` conditions. Conditions are AND-combined and match firewall-ui behavior: `key` is a metadata JSON dot path with at most six segments, and `value` is matched case-insensitively by contains.
+
+`list_findings`, `get_finding_totals`, and `group_findings` also accept `riskClass`: one outcome slug or a list of up to 32 (`^[a-z][a-z0-9_]{0,63}$`). A slug is a built-in outcome such as `secret_exposure` or a custom outcome your firewall evaluated, such as `refund_fraud`; a list matches any of its slugs. Custom outcomes never count toward the security abuse categories of `list_suspicious_users`.
 
 `list_findings`, `get_finding_totals`, and `group_findings` also accept one `owner` value. Supply an owner email, API key name, or configured API key tag. Matching is exact and case-insensitive. A tag resolves to its owner and includes findings from every retained key assigned to that owner. Unattributed findings are excluded instead of guessed; self-hosted Cascade history is available from the runtime attribution release forward.
 

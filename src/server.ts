@@ -44,6 +44,19 @@ const AbuseCategorySchema = z.enum([
   'model_distillation',
   'other_harmful_attempt',
 ]);
+const RiskClassSentinels = new Set([
+  'clean',
+  'unknown',
+  'benign',
+  'unknown_detection',
+  'untriaged_detection',
+  'guardrail_allowed',
+  'guardrail_blocked',
+  'guardrail_would_block',
+  'guardrail_held',
+]);
+const RiskClassSchema = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/)
+  .refine((value) => !RiskClassSentinels.has(value), 'riskClass must be an outcome, not a triage or flow sentinel.');
 const MetadataKeyRe = /^[A-Za-z0-9_.-]+$/;
 const MetadataMaxDepth = 6;
 const MetadataConditionSchema = z.object({
@@ -115,6 +128,12 @@ const metadataShape = {
 
 const ownerShape = {
   owner: OwnerSelectorSchema.optional(),
+};
+
+const riskClassShape = {
+  riskClass: z.union([RiskClassSchema, z.array(RiskClassSchema).min(1).max(32)]).optional().describe(
+    'Filter by risk class: a built-in outcome such as secret_exposure, or a custom outcome slug the firewall evaluated, such as refund_fraud. Several values match any of them.',
+  ),
 };
 
 const firewallSelectionShape = {
@@ -606,6 +625,7 @@ async function callTriageFindingGroups(
   firewallId: string | undefined,
   args: {
     triage?: TriageFilter;
+    riskClass?: string | string[];
     range?: string;
     startTime?: string;
     endTime?: string;
@@ -636,6 +656,7 @@ async function callTriageFindingGroups(
           metadata: args.metadata,
           owner: args.owner,
           region: args.region,
+          riskClass: args.riskClass,
           triage,
         })),
         token: authenticatedToken,
@@ -768,6 +789,7 @@ export function createFirewallMcpServer(
       hook: z.string().max(128).optional(),
       toolName: z.string().max(256).optional(),
       ...triageShape,
+      ...riskClassShape,
       ...ownerShape,
       ...metadataShape,
       sort: z.enum(['time', 'score', 'triage', 'severity']).optional(),
@@ -816,18 +838,20 @@ export function createFirewallMcpServer(
     inputSchema: z.object({
       ...firewallSelectionShape,
       ...triageShape,
+      ...riskClassShape,
       ...ownerShape,
       ...metadataShape,
       ...windowShape,
     }),
     annotations: readOnlyAnnotations,
-  }, async ({ firewall_id, region, triage, owner, metadata, range, startTime, endTime }, ctx) =>
+  }, async ({ firewall_id, region, triage, riskClass, owner, metadata, range, startTime, endTime }, ctx) =>
     callFirewall('get_finding_totals', pathWithQuery(firewallPath(firewall_id, '/findings/totals'), findingQueryParams({
       region,
       range,
       startTime,
       endTime,
       triage,
+      riskClass,
       owner,
       metadata,
     })), ctx, config, recordActivity));
@@ -839,14 +863,21 @@ export function createFirewallMcpServer(
       ...firewallSelectionShape,
       by: GroupBySchema,
       ...triageShape,
+      ...riskClassShape,
       ...ownerShape,
       ...metadataShape,
       ...windowShape,
     }),
     annotations: readOnlyAnnotations,
-  }, async ({ firewall_id, region, by, triage, owner, metadata, range, startTime, endTime }, ctx) => {
+  }, async ({ firewall_id, region, by, triage, riskClass, owner, metadata, range, startTime, endTime }, ctx) => {
     if (by === 'triage') {
-      return callTriageFindingGroups(firewall_id, { region, triage, owner, metadata, range, startTime, endTime }, ctx, config, recordActivity);
+      return callTriageFindingGroups(
+        firewall_id,
+        { region, triage, riskClass, owner, metadata, range, startTime, endTime },
+        ctx,
+        config,
+        recordActivity,
+      );
     }
     return callFirewall('group_findings', pathWithQuery(firewallPath(firewall_id, '/findings/group'), findingQueryParams({
       region,
@@ -855,6 +886,7 @@ export function createFirewallMcpServer(
       startTime,
       endTime,
       triage,
+      riskClass,
       owner,
       metadata,
     })), ctx, config, recordActivity);
@@ -862,7 +894,7 @@ export function createFirewallMcpServer(
 
   server.registerTool('get_investigation_packet', {
     title: 'Get Investigation Packet',
-    description: 'Read compact non-payload evidence for reconstructing one finding: handles, previews, metrics window, runtime metadata, and trace availability.',
+    description: 'Read compact non-payload evidence for reconstructing one finding: handles, previews, metrics window, runtime metadata, trace availability, and, for a custom outcome, its kind and the evaluated rule prompts, or outcomes_sha256 alone when the runtime trimmed the prompts to fit its finding size limit.',
     inputSchema: z.object({
       ...firewallSelectionShape,
       finding_id: FirewalledIdSchema,
@@ -984,7 +1016,7 @@ export function createFirewallMcpServer(
 
   server.registerTool('get_finding', {
     title: 'Get Finding',
-    description: 'Read a full authorized finding evidence bundle. Requires explicit reason and upstream detail/payload scopes.',
+    description: 'Read a full authorized finding evidence bundle, including the outcome kind and evaluated custom rule prompts when the finding has them (outcomes_sha256 alone when the runtime trimmed the prompts). Requires explicit reason and upstream detail/payload scopes.',
     inputSchema: z.object({
       ...firewallSelectionShape,
       finding_id: FirewalledIdSchema,

@@ -11,8 +11,8 @@ Key terms:
 - Firewall: a logical Silmaril runtime protection resource that can include one or more regional deployments.
 - Firewall ID: the canonical logical `firewall_id` returned by MCP. It is optional when your organization has a configured default.
 - Region: an optional regional member selection for health, capacity, latency, errors, traffic, and post-attribution findings. Conversation search, topics, and hydration do not accept `region`.
-- Finding: one security event recorded by the Firewall.
-- Risk class: the base security outcome, such as information disclosure, secret exposure, control abuse, system compromise, or service disruption.
+- Finding: one event the Firewall recorded for a built-in security outcome or a custom outcome.
+- Risk class: the outcome a finding triggered: a built-in security outcome, such as information disclosure or secret exposure, or a custom outcome your organization defined, such as `refund_fraud`. `get_finding` and `get_investigation_packet` return a custom outcome's `outcome_kind` and the evaluated rule prompts in `outcomes`. When the runtime had to trim the prompts to keep the finding within its size limit, `outcomes` is null and `outcomes_sha256`, a SHA-256 of the evaluated rule set, identifies which rules were in force. Filter by one or more risk classes with `riskClass`.
 - Triage: review status for a finding, such as true positive, false positive, triaged, or untriaged.
 - Evidence handle: a minimized reference to supporting evidence. Use it for citation and follow-up without opening full payload text.
 - Investigation packet: compact context for one finding, including metadata, handles, previews, runtime context, and trace availability.
