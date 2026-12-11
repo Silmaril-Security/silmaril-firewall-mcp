@@ -1,6 +1,6 @@
 # Developer Quickstart
 
-Use Node.js 22.23.5 to match CI and the container. The development dependencies require Node.js 20.19+, 22.13+, or 24+ within the ranges declared in `package.json`.
+Use Node.js 22.23.5 to match CI and the container. The development dependencies need Node.js 20.19+, 22.13+ or 24+. `package.json` declares `^20.19.0 || ^22.13.0 || ^24.0.0` and stops at 24.x on purpose: Vercel takes the Node version for the build and the deployed functions from `engines.node`, overriding the project setting, and picks the newest major the range allows. Raise the cap only together with a tested move of production to that major.
 
 This page is for Silmaril operators who deploy or run the MCP server. Customer setup is hosted and URL-only; start with the [README](../README.md) and [customer guide](customer-guide.md) instead.
 
