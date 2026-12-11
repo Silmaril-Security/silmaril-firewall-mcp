@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readConfig } from '../src/config';
-import { FirewallApiError, firewallGetJson, firewallPostJson } from '../src/firewall-ui-client';
+import { FirewallApiError, firewallGetJson, firewallGetNoContent, firewallPostJson } from '../src/firewall-ui-client';
 
 test('declared oversized responses cancel the upstream body', async (t) => {
   const config = readConfigForLocalTest();
@@ -75,6 +75,12 @@ for (const [method, request] of [
     );
   });
 }
+
+test('status-only GET accepts a 204 response', async (t) => {
+  const config = readConfigForLocalTest();
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }));
+  await firewallGetNoContent({ path: '/api/mcp/v1/admin/access', token: 'test-token', config });
+});
 
 function readConfigForLocalTest() {
   const previous = process.env.FIREWALL_UI_BASE_URL;

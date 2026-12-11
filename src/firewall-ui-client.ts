@@ -62,14 +62,14 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
   return chunks.join('');
 }
 
-export async function firewallGetJson<T>({
+function firewallGet({
   path,
   token,
   config,
   signal,
   timeoutMs,
-}: FirewallRequestOptions): Promise<T> {
-  const response = await fetch(joinPath(config.firewallUiBaseUrl, path), {
+}: FirewallRequestOptions): Promise<Response> {
+  return fetch(joinPath(config.firewallUiBaseUrl, path), {
     method: 'GET',
     headers: {
       accept: 'application/json',
@@ -83,7 +83,17 @@ export async function firewallGetJson<T>({
     ]),
   });
 
-  return readJsonResponse<T>(response, config.maxResponseBytes);
+}
+
+export async function firewallGetJson<T>(options: FirewallRequestOptions): Promise<T> {
+  return readJsonResponse<T>(await firewallGet(options), options.config.maxResponseBytes);
+}
+
+export async function firewallGetNoContent(options: FirewallRequestOptions): Promise<void> {
+  const response = await firewallGet(options);
+  if (response.status !== 204) {
+    await readJsonResponse(response, options.config.maxResponseBytes);
+  }
 }
 
 export async function firewallPostJson<T>({
