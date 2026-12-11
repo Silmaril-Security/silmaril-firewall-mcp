@@ -83,28 +83,7 @@ export async function firewallGetJson<T>({
     ]),
   });
 
-  const text = await readBoundedText(response, config.maxResponseBytes);
-  let parsed: unknown = null;
-  if (text.length > 0) {
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new FirewallApiError(response.status, 'upstream_invalid_json', 'firewall-ui returned invalid JSON.');
-    }
-  }
-
-  if (!response.ok) {
-    const error = parsed && typeof parsed === 'object' && 'error' in parsed
-      ? (parsed as { error?: { code?: unknown; message?: unknown } }).error
-      : null;
-    throw new FirewallApiError(
-      response.status,
-      typeof error?.code === 'string' ? error.code : 'upstream_error',
-      typeof error?.message === 'string' ? error.message : 'firewall-ui request failed.',
-    );
-  }
-
-  return parsed as T;
+  return readJsonResponse<T>(response, config.maxResponseBytes);
 }
 
 export async function firewallPostJson<T>({
@@ -130,15 +109,20 @@ export async function firewallPostJson<T>({
       AbortSignal.timeout(timeoutMs ?? config.upstreamTimeoutMs),
     ]),
   });
-  const text = await readBoundedText(response, config.maxResponseBytes);
+  return readJsonResponse<T>(response, config.maxResponseBytes);
+}
+
+async function readJsonResponse<T>(response: Response, maxResponseBytes: number): Promise<T> {
+  const text = await readBoundedText(response, maxResponseBytes);
   let parsed: unknown = null;
-  if (text.length > 0) {
+  if (response.ok || text.length > 0) {
     try {
       parsed = JSON.parse(text);
     } catch {
       throw new FirewallApiError(response.status, 'upstream_invalid_json', 'firewall-ui returned invalid JSON.');
     }
   }
+
   if (!response.ok) {
     const error = parsed && typeof parsed === 'object' && 'error' in parsed
       ? (parsed as { error?: { code?: unknown; message?: unknown } }).error
@@ -149,6 +133,7 @@ export async function firewallPostJson<T>({
       typeof error?.message === 'string' ? error.message : 'firewall-ui request failed.',
     );
   }
+
   return parsed as T;
 }
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readConfig } from '../src/config';
-import { FirewallApiError, firewallGetJson } from '../src/firewall-ui-client';
+import { FirewallApiError, firewallGetJson, firewallPostJson } from '../src/firewall-ui-client';
 
 test('declared oversized responses cancel the upstream body', async (t) => {
   const config = readConfigForLocalTest();
@@ -48,6 +48,33 @@ test('streamed oversized responses keep the size error when cancellation fails',
   );
   assert.equal(cancelled, true);
 });
+
+for (const [method, request] of [
+  ['GET', firewallGetJson],
+  ['POST', firewallPostJson],
+] as const) {
+  test(`${method} rejects missing JSON on successful upstream responses`, async (t) => {
+    const config = readConfigForLocalTest();
+    t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }));
+    await assert.rejects(
+      request({ path: '/firewalls', token: 'test-token', config, body: {} }),
+      (error) => error instanceof FirewallApiError
+        && error.status === 204
+        && error.code === 'upstream_invalid_json',
+    );
+  });
+
+  test(`${method} preserves upstream status when an unsuccessful response has no body`, async (t) => {
+    const config = readConfigForLocalTest();
+    t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+    await assert.rejects(
+      request({ path: '/firewalls', token: 'test-token', config, body: {} }),
+      (error) => error instanceof FirewallApiError
+        && error.status === 503
+        && error.code === 'upstream_error',
+    );
+  });
+}
 
 function readConfigForLocalTest() {
   const previous = process.env.FIREWALL_UI_BASE_URL;
