@@ -143,7 +143,7 @@ Filter suspicious users for your-firewall-id to NSFW content abuse only.
 
 ### Metadata Filtering
 
-Use metadata filters when you need to narrow findings to a stage, workspace, runtime identity, request family, or other captured metadata. Metadata conditions are AND-combined and use contains matching. `list_suspicious_users` accepts the same metadata array. It does not accept the `owner` or `riskClass` filters: a `riskClass` sent to it is ignored, and its ranking covers security abuse categories only, never custom outcomes.
+Use metadata filters when you need to narrow findings to a stage, workspace, runtime identity, request family, or other captured metadata. Metadata conditions are AND-combined and use contains matching. `list_suspicious_users` accepts the same metadata array. It ignores `owner` and `riskClass`: a call that carries either succeeds and returns the same ranking as a call without it, which covers security abuse categories only, never custom outcomes.
 
 Prompt:
 
