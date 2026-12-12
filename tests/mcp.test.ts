@@ -4431,15 +4431,16 @@ test('finding tools forward an open riskClass filter to firewall-ui endpoints', 
   }
 });
 
+const riskClassSentinels = [
+  'clean', 'unknown', 'benign', 'unknown_detection', 'untriaged_detection',
+  'guardrail_allowed', 'guardrail_blocked', 'guardrail_would_block', 'guardrail_held',
+];
+
 test('riskClass accepts only outcome slugs', async () => {
   process.env.MCP_RATE_LIMIT_BURST = '100';
   const { client } = await connectedClient();
-  const sentinels = [
-    'clean', 'unknown', 'benign', 'unknown_detection', 'untriaged_detection',
-    'guardrail_allowed', 'guardrail_blocked', 'guardrail_would_block', 'guardrail_held',
-  ];
 
-  for (const riskClass of ['Refund_fraud', 'refund-fraud', '_refund', '', 'x'.repeat(65), [], Array(33).fill('refund_fraud'), ...sentinels, ['refund_fraud', 'guardrail_blocked']]) {
+  for (const riskClass of ['Refund_fraud', 'refund-fraud', '_refund', '', 'x'.repeat(65), [], Array(33).fill('refund_fraud'), ...riskClassSentinels, ['refund_fraud', 'guardrail_blocked']]) {
     for (const name of ['list_findings', 'get_finding_totals', 'group_findings']) {
       const result = await client.callTool({
         name,
@@ -4452,6 +4453,85 @@ test('riskClass accepts only outcome slugs', async () => {
       assert.equal(result.isError, true, `${name} accepted ${JSON.stringify(riskClass).slice(0, 40)}`);
     }
   }
+});
+
+test('riskClass accepts the longest slug and the longest list, and forwards them', async () => {
+  process.env.MCP_RATE_LIMIT_BURST = '100';
+  const { client } = await connectedClient();
+  const longest = `a${'b'.repeat(63)}`;
+  const fullList = Array.from({ length: 32 }, (_, index) => `rule_${index}`);
+  const base = '/api/mcp/v1/firewalls/tenant-a-prod-us-west-2';
+  const calls: Array<[string, Record<string, string>, string[]]> = [
+    ['list_findings', {}, [`${base}/findings`]],
+    ['get_finding_totals', {}, [`${base}/findings/totals`]],
+    ['group_findings', { by: 'class' }, [`${base}/findings/group`]],
+    ['group_findings', { by: 'triage' }, Array(3).fill(`${base}/findings/totals`)],
+  ];
+
+  for (const riskClass of [longest, fullList]) {
+    for (const [name, extra, paths] of calls) {
+      const before = upstreamCalls.length;
+      const result = await client.callTool({
+        name,
+        arguments: { firewall_id: 'tenant-a-prod-us-west-2', ...extra, riskClass },
+      });
+      const label = `${name} ${JSON.stringify(extra)} ${JSON.stringify(riskClass).slice(0, 40)}`;
+      assert.equal(result.isError, undefined, `${label} refused`);
+      const made = upstreamCalls.slice(before).map((call) => new URL(call.url))
+        .filter((url) => url.pathname.startsWith(`${base}/findings`));
+      assert.deepEqual(made.map((url) => url.pathname), paths, `${label} upstream calls`);
+      for (const url of made) {
+        assert.deepEqual(url.searchParams.getAll('riskClass'), [riskClass].flat(), `${label} forwarded`);
+      }
+    }
+  }
+});
+
+test('tools/list names the refused riskClass values and no riskClass on list_suspicious_users', async () => {
+  const { client } = await connectedClient();
+  const tools = await client.listTools();
+  for (const name of ['list_findings', 'get_finding_totals', 'group_findings']) {
+    const schema = tools.tools.find((tool) => tool.name === name)?.inputSchema as {
+      properties?: { riskClass?: { description?: string; anyOf?: Array<Record<string, unknown> & { items?: Record<string, unknown> }> } };
+    };
+    const riskClass = schema.properties?.riskClass;
+    for (const sentinel of riskClassSentinels) {
+      assert.match(riskClass?.description ?? '', new RegExp(`\\b${sentinel}\\b`), `${name} names ${sentinel}`);
+    }
+    const branches = (riskClass?.anyOf ?? []).map((branch) => branch.items ?? branch);
+    assert.equal(branches.length, 2, `${name} riskClass branches`);
+    const list = (riskClass?.anyOf ?? []).find((branch) => branch.items);
+    assert.deepEqual(
+      { ...list, items: undefined },
+      { type: 'array', minItems: 1, maxItems: 32, items: undefined },
+      `${name} riskClass list bounds`,
+    );
+    for (const branch of branches) {
+      assert.deepEqual(
+        Object.keys(branch).sort(),
+        ['pattern', 'type'],
+        `${name} riskClass keeps to keywords every client accepts`,
+      );
+      assert.equal(branch.pattern, '^[a-z][a-z0-9_]{0,63}$', `${name} riskClass pattern`);
+    }
+  }
+  const suspicious = tools.tools.find((tool) => tool.name === 'list_suspicious_users');
+  assert.match(suspicious?.description ?? '', /no riskClass or owner filter/);
+  const suspiciousSchema = tools.tools.find(
+    (tool) => tool.name === 'list_suspicious_users',
+  )?.inputSchema as { properties?: Record<string, unknown> };
+  assert.equal(suspiciousSchema.properties?.riskClass, undefined);
+
+  const ignored = await client.callTool({
+    name: 'list_suspicious_users',
+    arguments: { firewall_id: 'tenant-a-prod-us-west-2', riskClass: 'refund_fraud', owner: 'payments-agent' },
+  });
+  assert.equal(ignored.isError, undefined);
+  const suspiciousCall = new URL(upstreamCalls.at(-1)?.url ?? '');
+  assert.equal(suspiciousCall.pathname, '/api/mcp/v1/firewalls/tenant-a-prod-us-west-2/findings/users/suspicious');
+  assert.deepEqual(suspiciousCall.searchParams.getAll('riskClass'), []);
+  assert.deepEqual(suspiciousCall.searchParams.getAll('apiKeyOwner'), []);
+  assert.deepEqual(suspiciousCall.searchParams.getAll('apiKeyOwnerMode'), []);
 });
 
 test('custom outcome findings keep their kind and evaluated prompts through get_finding and get_investigation_packet', async () => {
