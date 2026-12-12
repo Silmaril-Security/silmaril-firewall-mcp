@@ -48,9 +48,9 @@ function splitList(value: string | undefined): string[] {
 }
 
 function numberEnv(value: string | undefined, fallback: number, max: number): number {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
-  return Math.min(Math.floor(parsed), max);
+  const parsed = Math.floor(Number(value));
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+  return Math.min(parsed, max);
 }
 
 function deploymentVersion(): string {

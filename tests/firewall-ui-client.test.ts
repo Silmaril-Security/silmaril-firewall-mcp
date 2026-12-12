@@ -82,6 +82,21 @@ test('status-only GET accepts a 204 response', async (t) => {
   await firewallGetNoContent({ path: '/api/mcp/v1/admin/access', token: 'test-token', config });
 });
 
+test('numeric configuration uses the defaults when flooring leaves zero', (t) => {
+  const previous = process.env;
+  process.env = { ...previous, FIREWALL_UI_BASE_URL: 'https://dashboard.example.test' };
+  t.after(() => { process.env = previous; });
+  delete process.env.MCP_MAX_RESPONSE_BYTES;
+  delete process.env.MCP_UPSTREAM_TIMEOUT_MS;
+  const defaults = readConfig();
+  process.env.MCP_MAX_RESPONSE_BYTES = '0.5';
+  process.env.MCP_UPSTREAM_TIMEOUT_MS = '0.9';
+  assert.equal(readConfig().maxResponseBytes, defaults.maxResponseBytes);
+  assert.equal(readConfig().upstreamTimeoutMs, defaults.upstreamTimeoutMs);
+  process.env.MCP_UPSTREAM_TIMEOUT_MS = '12.9';
+  assert.equal(readConfig().upstreamTimeoutMs, 12);
+});
+
 function readConfigForLocalTest() {
   const previous = process.env.FIREWALL_UI_BASE_URL;
   process.env.FIREWALL_UI_BASE_URL = 'https://dashboard.example.test';
