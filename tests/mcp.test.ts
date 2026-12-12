@@ -4454,6 +4454,64 @@ test('riskClass accepts only outcome slugs', async () => {
   }
 });
 
+test('riskClass accepts the longest slug and the longest list, and forwards them', async () => {
+  process.env.MCP_RATE_LIMIT_BURST = '100';
+  const { client } = await connectedClient();
+  const longest = `a${'b'.repeat(63)}`;
+  const fullList = Array.from({ length: 32 }, (_, index) => `rule_${index}`);
+
+  for (const riskClass of [longest, fullList]) {
+    for (const name of ['list_findings', 'get_finding_totals', 'group_findings']) {
+      const result = await client.callTool({
+        name,
+        arguments: {
+          firewall_id: 'tenant-a-prod-us-west-2',
+          ...(name === 'group_findings' ? { by: 'class' } : {}),
+          riskClass,
+        },
+      });
+      assert.equal(result.isError, undefined, `${name} refused ${JSON.stringify(riskClass).slice(0, 40)}`);
+      assert.deepEqual(
+        new URL(upstreamCalls.at(-1)?.url ?? '').searchParams.getAll('riskClass'),
+        [riskClass].flat(),
+      );
+    }
+  }
+});
+
+test('tools/list advertises the refused riskClass values and no riskClass on list_suspicious_users', async () => {
+  const { client } = await connectedClient();
+  const tools = await client.listTools();
+  const sentinels = [
+    'clean', 'unknown', 'benign', 'unknown_detection', 'untriaged_detection',
+    'guardrail_allowed', 'guardrail_blocked', 'guardrail_would_block', 'guardrail_held',
+  ];
+  for (const name of ['list_findings', 'get_finding_totals', 'group_findings']) {
+    const schema = tools.tools.find((tool) => tool.name === name)?.inputSchema as {
+      properties?: { riskClass?: { anyOf?: Array<Record<string, unknown> & { items?: Record<string, unknown> }> } };
+    };
+    const branches = (schema.properties?.riskClass?.anyOf ?? []).map((branch) => branch.items ?? branch);
+    assert.equal(branches.length, 2, `${name} riskClass branches`);
+    for (const branch of branches) {
+      assert.equal(branch.pattern, '^[a-z][a-z0-9_]{0,63}$', `${name} riskClass pattern`);
+      assert.deepEqual(branch.not, { enum: sentinels }, `${name} refused riskClass values`);
+    }
+  }
+  const suspiciousSchema = tools.tools.find(
+    (tool) => tool.name === 'list_suspicious_users',
+  )?.inputSchema as { properties?: Record<string, unknown> };
+  assert.equal(suspiciousSchema.properties?.riskClass, undefined);
+
+  const ignored = await client.callTool({
+    name: 'list_suspicious_users',
+    arguments: { firewall_id: 'tenant-a-prod-us-west-2', riskClass: 'refund_fraud' },
+  });
+  assert.equal(ignored.isError, undefined);
+  const suspiciousCall = new URL(upstreamCalls.at(-1)?.url ?? '');
+  assert.equal(suspiciousCall.pathname, '/api/mcp/v1/firewalls/tenant-a-prod-us-west-2/findings/users/suspicious');
+  assert.deepEqual(suspiciousCall.searchParams.getAll('riskClass'), []);
+});
+
 test('custom outcome findings keep their kind and evaluated prompts through get_finding and get_investigation_packet', async () => {
   process.env.MCP_AUDIT_URL = 'https://audit.test/events';
   const { client } = await connectedClient();

@@ -44,7 +44,7 @@ const AbuseCategorySchema = z.enum([
   'model_distillation',
   'other_harmful_attempt',
 ]);
-const RiskClassSentinels = new Set([
+const RiskClassSentinels = [
   'clean',
   'unknown',
   'benign',
@@ -54,9 +54,10 @@ const RiskClassSentinels = new Set([
   'guardrail_blocked',
   'guardrail_would_block',
   'guardrail_held',
-]);
+];
 const RiskClassSchema = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/)
-  .refine((value) => !RiskClassSentinels.has(value), 'riskClass must be an outcome, not a triage or flow sentinel.');
+  .refine((value) => !RiskClassSentinels.includes(value), 'riskClass must be an outcome, not a triage or flow sentinel.')
+  .meta({ not: { enum: RiskClassSentinels } });
 const MetadataKeyRe = /^[A-Za-z0-9_.-]+$/;
 const MetadataMaxDepth = 6;
 const MetadataConditionSchema = z.object({
@@ -132,7 +133,7 @@ const ownerShape = {
 
 const riskClassShape = {
   riskClass: z.union([RiskClassSchema, z.array(RiskClassSchema).min(1).max(32)]).optional().describe(
-    'Filter by risk class: a built-in outcome such as secret_exposure, or a custom outcome slug the firewall evaluated, such as refund_fraud. Several values match any of them.',
+    'Filter by risk class: a built-in outcome such as secret_exposure, or a custom outcome slug the firewall evaluated, such as refund_fraud. Several values match any of them. Triage and flow labels such as benign, unknown and guardrail_blocked are not outcomes and are refused.',
   ),
 };
 
