@@ -198,7 +198,7 @@ token bucket before upstream work. Higher-amplification `tools/call` costs are
 256,000. Positive values are floored and clamped to 20 requests per second, burst 100, and 1,000,000 request bytes. A tool cost is also capped by the configured burst. `MCP_MAX_RESPONSE_BYTES` defaults to 1,000,000 and clamps to 5,000,000. For these numeric limits, and for the timeout, cache, and audit settings below, non-positive or non-numeric values use the defaults. Platform-level Vercel rate controls should remain enabled because the
 application bucket is per warm runtime instance.
 
-`MCP_UPSTREAM_TIMEOUT_MS` defaults to 10 seconds and clamps to 30 seconds. `search_conversations` and `get_conversation` use at least 25 seconds (`max(MCP_UPSTREAM_TIMEOUT_MS, 25000)`). Other upstream calls use the configured timeout. Public OAuth configuration is
+`MCP_UPSTREAM_TIMEOUT_MS` defaults to 10 seconds and clamps to 30 seconds. `search_conversations` and `get_conversation` use at least 25 seconds (`max(MCP_UPSTREAM_TIMEOUT_MS, 25000)`). Other upstream calls use the configured timeout. An upstream deadline returns a structured tool error with status `504` and code `upstream_timeout`. Public OAuth configuration is
 cached for `MCP_PUBLIC_CONFIG_CACHE_MS` (30 seconds by default, clamped to 300 seconds) to bound
 discovery amplification.
 
