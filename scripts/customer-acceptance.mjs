@@ -12,15 +12,19 @@ const transport = new StreamableHTTPClientTransport(new URL(process.env.CUSTOMER
   requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
 });
 const transient = error => (error?.status === 429 || error?.status >= 500) && !String(error?.code).startsWith('upstream_scope');
+let lastError = '';
+const lastErrorNote = () => (lastError ? ` (last error ${lastError})` : '');
 async function findOne(requestId, filters, timeout) {
   const deadline = Date.now() + timeout;
+  lastError = '';
   do {
     const result = await client.callTool({ name: 'list_findings', arguments: {
       firewall_id: process.env.CUSTOMER_FIREWALL_ID, metadata: [{ key: 'silmaril.request_id', value: requestId }], range: '1h', pageSize: 100, ...filters,
     } });
     if (result.isError) {
       const error = result.structuredContent?.error;
-      assert(transient(error), `MCP findings request failed: ${error?.status ?? 'unknown'} ${error?.code ?? ''}`.trim());
+      lastError = `${error?.status ?? 'unknown'} ${error?.code ?? ''}`.trim();
+      assert(transient(error), `MCP findings request failed: ${lastError}`);
     } else {
       // The compact projection must retain correlation to this exact customer request.
       const payload = result.structuredContent ?? JSON.parse(result.content.find(block => block.type === 'text').text);
@@ -46,7 +50,7 @@ try {
   assert(tools.tools.some(tool => tool.name === 'list_findings'));
   const scenario = JSON.parse(readFileSync(process.env.CUSTOMER_SCENARIO_PATH, 'utf8'));
   const found = await findOne(process.env.CUSTOMER_REQUEST_ID, {}, 120_000);
-  assert(found, 'MCP did not return the SDK request evidence');
+  assert(found, `MCP did not return the SDK request evidence${lastErrorNote()}`);
   assertCustomerFinding(await inspect(found), {
     findingId: found.finding_id, firewallId: process.env.CUSTOMER_FIREWALL_ID,
     requestId: process.env.CUSTOMER_REQUEST_ID,
@@ -72,7 +76,7 @@ try {
       const untriaged = await findOne(requestId, {}, 10_000);
       assert.fail(untriaged
         ? `MCP custom outcome finding has risk class ${untriaged.risk_class ?? 'none'} and triage status ${untriaged.triage?.status ?? 'unknown'}, not ${slug}`
-        : 'MCP found no custom outcome finding for the logged request');
+        : `MCP found no custom outcome finding for the logged request${lastErrorNote()}`);
     }
     assertCustomOutcomeFinding(await inspect(outcome), {
       findingId: outcome.finding_id, firewallId: process.env.CUSTOMER_FIREWALL_ID, requestId,
