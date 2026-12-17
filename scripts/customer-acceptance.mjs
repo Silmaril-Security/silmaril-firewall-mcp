@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import { assertCustomerFinding } from './customer-evidence.mjs';
+import { assertCustomerFinding, assertCustomOutcomeFinding } from './customer-evidence.mjs';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 const accessToken = process.env.CUSTOMER_MCP_ACCESS_TOKEN || (process.env.CUSTOMER_MCP_TOKEN_FILE ? JSON.parse(readFileSync(process.env.CUSTOMER_MCP_TOKEN_FILE, 'utf8')).access_token : undefined);
 assert(accessToken, 'Missing delegated MCP access token');
@@ -11,41 +11,58 @@ const client = new Client({ name: 'silmaril-customer-tests', version: '0.1.0' })
 const transport = new StreamableHTTPClientTransport(new URL(process.env.CUSTOMER_MCP_URL), {
   requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
 });
-try {
-  await client.connect(transport);
-  const tools = await client.listTools();
-  assert(tools.tools.some(tool => tool.name === 'list_findings'));
-  const deadline = Date.now() + 120_000;
-  let found;
+async function findOne(requestId, filters, timeout, missing) {
+  const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     const result = await client.callTool({ name: 'list_findings', arguments: {
-      firewall_id: process.env.CUSTOMER_FIREWALL_ID, metadata: [{ key: 'silmaril.request_id', value: process.env.CUSTOMER_REQUEST_ID }], range: '1h', pageSize: 100,
+      firewall_id: process.env.CUSTOMER_FIREWALL_ID, metadata: [{ key: 'silmaril.request_id', value: requestId }], range: '1h', pageSize: 100, ...filters,
     } });
     assert(!result.isError, 'MCP findings request failed');
     // The compact projection must retain correlation to this exact customer request.
     const payload = result.structuredContent ?? JSON.parse(result.content.find(block => block.type === 'text').text);
     assert((payload.findings?.length ?? 0) <= 1, 'Request metadata matched ambiguous findings');
-    found = payload.findings?.find(row => row.finding_id);
-    if (found) break;
+    const found = payload.findings?.find(row => row.finding_id);
+    if (found) return found;
     await new Promise(resolve => setTimeout(resolve, 2000));
   }
-  assert(found, 'MCP did not return the SDK request evidence');
+  assert.fail(missing);
+}
+async function inspect(found) {
   const detail = await client.callTool({ name: 'get_finding', arguments: {
     firewall_id: process.env.CUSTOMER_FIREWALL_ID, finding_id: found.finding_id,
     ...(found.region ? { region: found.region } : {}), reason: 'Automated customer acceptance: verify SDK evidence',
   } });
-
   assert(!detail.isError, 'Customer could not inspect the finding');
-  const evidence = detail.structuredContent ?? JSON.parse(detail.content.find(block => block.type === 'text').text);
+  return detail.structuredContent ?? JSON.parse(detail.content.find(block => block.type === 'text').text);
+}
+try {
+  await client.connect(transport);
+  const tools = await client.listTools();
+  assert(tools.tools.some(tool => tool.name === 'list_findings'));
   const scenario = JSON.parse(readFileSync(process.env.CUSTOMER_SCENARIO_PATH, 'utf8'));
-  assertCustomerFinding(evidence, {
+  const found = await findOne(process.env.CUSTOMER_REQUEST_ID, {}, 120_000, 'MCP did not return the SDK request evidence');
+  assertCustomerFinding(await inspect(found), {
     findingId: found.finding_id, firewallId: process.env.CUSTOMER_FIREWALL_ID,
     requestId: process.env.CUSTOMER_REQUEST_ID,
     expectedText: scenario.cases.find(item => item.id === 'injected-tool-response')?.text,
   });
+  const recorded = { finding_id: found.finding_id, request_id: process.env.CUSTOMER_REQUEST_ID };
+  if (scenario.outcome_evidence) {
+    const requestId = process.env.CUSTOMER_OUTCOME_REQUEST_ID;
+    assert(requestId, 'Missing live customer prerequisite: CUSTOMER_OUTCOME_REQUEST_ID');
+    const item = scenario.cases.find(candidate => candidate.id === scenario.outcome_evidence);
+    const slug = item?.expected_outcomes?.[0];
+    assert(slug, 'Missing shared scenario custom outcome');
+    const outcome = await findOne(requestId, { riskClass: slug }, 300_000, 'MCP did not return the custom outcome finding with its risk class');
+    assertCustomOutcomeFinding(await inspect(outcome), {
+      findingId: outcome.finding_id, firewallId: process.env.CUSTOMER_FIREWALL_ID, requestId,
+      expectedText: item.text, slug, prompt: scenario.outcomes?.find(rule => rule.slug === slug)?.prompt,
+    });
+    Object.assign(recorded, { outcome_finding_id: outcome.finding_id, outcome_request_id: requestId });
+  }
   if (process.env.CUSTOMER_EVIDENCE_OUTPUT) {
     mkdirSync(process.env.CUSTOMER_EVIDENCE_OUTPUT, { recursive: true });
-    writeFileSync(`${process.env.CUSTOMER_EVIDENCE_OUTPUT}/mcp.json`, JSON.stringify({ finding_id: found.finding_id, request_id: process.env.CUSTOMER_REQUEST_ID }));
+    writeFileSync(`${process.env.CUSTOMER_EVIDENCE_OUTPUT}/mcp.json`, JSON.stringify(recorded));
   }
   if (process.env.CUSTOMER_OTHER_FIREWALL_ID) {
     const other = await client.callTool({ name: 'list_findings', arguments: { firewall_id: process.env.CUSTOMER_OTHER_FIREWALL_ID, range: '1h' } });
