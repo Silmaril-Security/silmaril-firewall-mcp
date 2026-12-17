@@ -22,27 +22,32 @@ export function assertCustomOutcomeFinding(payload, { slug, prompt, ...expected 
   assert(outcomes && Object.hasOwn(outcomes, slug) && outcomes[slug] === prompt, 'MCP evidence did not carry the evaluated rule prompt');
 }
 
-const networkCodes = new Set(['REQUEST_TIMEOUT', 'CONNECTION_CLOSED']);
+
 
 export function toolFailure(result) {
   const error = result?.structuredContent?.error;
-  if (error) return { status: error.status, code: error.code, message: error.message };
-  return { message: result?.content?.find(block => block.type === 'text')?.text ?? 'no error detail' };
+  if (error) return { source: 'tool', status: error.status, code: error.code, message: error.message };
+  return { source: 'tool', message: result?.content?.find(block => block.type === 'text')?.text ?? 'no error detail' };
 }
 
 export function thrownFailure(error) {
   if (typeof error?.status === 'number') {
     let body;
     try { body = JSON.parse(error.data?.text ?? '')?.error; } catch { body = undefined; }
-    return { status: error.status, code: body?.code, message: body?.message ?? error.message };
+    return { source: 'transport', status: error.status, code: body?.code, message: body?.message ?? error.message };
   }
-  const network = networkCodes.has(error?.code) || ['TypeError', 'AbortError', 'TimeoutError'].includes(error?.name);
-  return { code: error?.code ?? error?.name, message: error?.message, network };
+  const network = error?.code === 'REQUEST_TIMEOUT' || (error?.name === 'TypeError' && error?.message === 'fetch failed');
+  return { source: 'transport', code: error?.code ?? error?.name, message: error?.message, network };
 }
 
 export function transient(failure) {
   const retryable = failure?.network === true || failure?.status === 429 || failure?.status >= 500;
   return retryable && !String(failure?.code ?? '').startsWith('upstream_scope');
+}
+
+export function assertTenantDenied({ failure }) {
+  assert(failure, 'Customer principal accessed a different tenant');
+  assert(failure.source === 'tool' && [403, 404].includes(failure.status), `Tenant isolation must deny access explicitly, got ${describeFailure(failure)}`);
 }
 
 export function describeFailure(failure) {

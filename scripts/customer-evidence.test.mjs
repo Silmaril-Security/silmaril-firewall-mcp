@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assertCustomerFinding, assertCustomOutcomeFinding, describeFailure, thrownFailure, toolFailure, transient } from './customer-evidence.mjs';
+import { assertCustomerFinding, assertCustomOutcomeFinding, assertTenantDenied, describeFailure, thrownFailure, toolFailure, transient } from './customer-evidence.mjs';
 const expected = { findingId: 'finding', firewallId: 'firewall', requestId: 'run-request', expectedText: 'controlled attack' };
 const valid = () => ({ finding: { finding_id: 'finding', firewall_id: 'firewall', metadata: { silmaril: { request_id: 'run-request' } }, text: 'controlled attack' } });
 test('exact correlated customer evidence passes', () => assertCustomerFinding(valid(), expected));
@@ -38,11 +38,19 @@ test('only rate limits, server errors and network failures are retried, never te
   assert.equal(transient(thrownFailure(httpError(502, 'upstream_scope_unverified'))), false);
   assert.equal(transient(thrownFailure(httpError(401, 'invalid_token'))), false);
   assert.equal(transient(thrownFailure(new TypeError('fetch failed'))), true);
+  assert.equal(transient(thrownFailure(new TypeError('Cannot read properties of undefined'))), false);
   assert.equal(transient(thrownFailure(Object.assign(new Error('Request timed out'), { code: 'REQUEST_TIMEOUT' }))), true);
+  assert.equal(transient(thrownFailure(Object.assign(new Error('Connection closed'), { code: 'CONNECTION_CLOSED' }))), false);
   assert.equal(transient(thrownFailure(new Error('unexpected'))), false);
 });
 test('failures keep the server reason, including validation errors with no structured content', () => {
   assert.equal(describeFailure(thrownFailure(httpError(503, 'mcp_access_validation_unavailable'))), '503 mcp_access_validation_unavailable upstream');
   assert.equal(describeFailure(toolFailure({ isError: true, content: [{ type: 'text', text: 'Input validation error: riskClass' }] })), 'Input validation error: riskClass');
   assert.equal(describeFailure(undefined), 'unknown');
+});
+test('only a denial from the tool itself counts as tenant isolation', () => {
+  for (const status of [403, 404]) assertTenantDenied({ failure: toolFailure({ isError: true, structuredContent: { error: { status, code: 'forbidden' } } }) });
+  assert.throws(() => assertTenantDenied({ result: {} }), /accessed a different tenant/);
+  assert.throws(() => assertTenantDenied({ failure: thrownFailure(httpError(403, 'forbidden')) }), /deny access explicitly/);
+  assert.throws(() => assertTenantDenied({ failure: toolFailure({ isError: true, structuredContent: { error: { status: 503, code: 'unavailable' } } }) }), /deny access explicitly/);
 });

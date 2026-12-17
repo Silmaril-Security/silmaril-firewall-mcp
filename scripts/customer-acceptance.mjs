@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import { assertCustomerFinding, assertCustomOutcomeFinding, describeFailure, thrownFailure, toolFailure, transient } from './customer-evidence.mjs';
+import { assertCustomerFinding, assertCustomOutcomeFinding, assertTenantDenied, describeFailure, thrownFailure, toolFailure, transient } from './customer-evidence.mjs';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 const accessToken = process.env.CUSTOMER_MCP_ACCESS_TOKEN || (process.env.CUSTOMER_MCP_TOKEN_FILE ? JSON.parse(readFileSync(process.env.CUSTOMER_MCP_TOKEN_FILE, 'utf8')).access_token : undefined);
 assert(accessToken, 'Missing delegated MCP access token');
@@ -41,8 +41,9 @@ async function findRows(requestId, filters, timeout, { single = true } = {}) {
       assert(transient(failure), `MCP findings request failed: ${describeFailure(failure)}`);
     } else {
       // The compact projection must retain correlation to this exact customer request.
-      const rows = (payloadOf(outcome.result).findings ?? []).filter(row => row.finding_id);
-      if (single) assert(rows.length <= 1, 'Request metadata matched ambiguous findings');
+      const findings = payloadOf(outcome.result).findings ?? [];
+      if (single) assert(findings.length <= 1, 'Request metadata matched ambiguous findings');
+      const rows = findings.filter(row => row.finding_id);
       if (rows.length) return { rows };
     }
     await sleep(2000);
@@ -73,8 +74,7 @@ try {
   });
   if (process.env.CUSTOMER_OTHER_FIREWALL_ID) {
     const other = await untilDefinite('list_findings', { firewall_id: process.env.CUSTOMER_OTHER_FIREWALL_ID, range: '1h' }, 60_000);
-    assert(other.failure, 'Customer principal accessed a different tenant');
-    assert([403, 404].includes(other.failure.status), `Tenant isolation must deny access explicitly, got ${describeFailure(other.failure)}`);
+    assertTenantDenied(other);
   }
   const recorded = { finding_id: found.finding_id, request_id: process.env.CUSTOMER_REQUEST_ID };
   if (scenario.outcome_evidence) {
@@ -89,8 +89,11 @@ try {
     const triaged = await findRows(requestId, { riskClass: slug }, 300_000);
     let [outcome] = triaged.rows;
     if (!outcome) {
-      const fallback = await findRows(requestId, {}, 10_000, { single: false });
+      const fallback = await findRows(requestId, {}, 10_000, { single: false }).catch(error => {
+        throw new Error(`${error.message}${failureNote(triaged.failure)}`);
+      });
       outcome = fallback.rows.length === 1 && fallback.rows[0].risk_class === slug ? fallback.rows[0] : undefined;
+      if (outcome) console.warn(`MCP riskClass filter missed the custom finding; the unfiltered lookup shows ${slug}${failureNote(triaged.failure)}`);
       assert(outcome, fallback.rows.length
         ? `The riskClass filter matched no finding for the logged request; its findings are ${fallback.rows.map(row => `${row.risk_class ?? 'no risk class'} (triage ${row.triage?.status ?? 'unknown'})`).join(', ')}${failureNote(triaged.failure)}`
         : `MCP found no finding for the logged request${failureNote(triaged.failure ?? fallback.failure)}`);
