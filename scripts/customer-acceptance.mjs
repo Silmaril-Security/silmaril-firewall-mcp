@@ -11,7 +11,7 @@ const client = new Client({ name: 'silmaril-customer-tests', version: '0.1.0' })
 const transport = new StreamableHTTPClientTransport(new URL(process.env.CUSTOMER_MCP_URL), {
   requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
 });
-const transient = status => status === 429 || status >= 500;
+const transient = error => (error?.status === 429 || error?.status >= 500) && !String(error?.code).startsWith('upstream_scope');
 async function findOne(requestId, filters, timeout) {
   const deadline = Date.now() + timeout;
   do {
@@ -19,7 +19,8 @@ async function findOne(requestId, filters, timeout) {
       firewall_id: process.env.CUSTOMER_FIREWALL_ID, metadata: [{ key: 'silmaril.request_id', value: requestId }], range: '1h', pageSize: 100, ...filters,
     } });
     if (result.isError) {
-      assert(transient(result.structuredContent?.error?.status), 'MCP findings request failed');
+      const error = result.structuredContent?.error;
+      assert(transient(error), `MCP findings request failed: ${error?.status ?? 'unknown'} ${error?.code ?? ''}`.trim());
     } else {
       // The compact projection must retain correlation to this exact customer request.
       const payload = result.structuredContent ?? JSON.parse(result.content.find(block => block.type === 'text').text);
@@ -68,7 +69,7 @@ try {
     assert(prompt, 'Missing shared scenario rule prompt');
     const outcome = await findOne(requestId, { riskClass: slug }, 300_000);
     if (!outcome) {
-      const untriaged = await findOne(requestId, {}, 0);
+      const untriaged = await findOne(requestId, {}, 10_000);
       assert.fail(untriaged
         ? `MCP custom outcome finding has risk class ${untriaged.risk_class ?? 'none'} and triage status ${untriaged.triage?.status ?? 'unknown'}, not ${slug}`
         : 'MCP found no custom outcome finding for the logged request');
