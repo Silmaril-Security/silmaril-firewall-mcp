@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import { assertCustomerFinding, assertCustomOutcomeFinding, assertTenantDenied, describeFailure, thrownFailure, toolFailure, transient } from './customer-evidence.mjs';
+import { assertCustomerFinding, assertCustomOutcomeFinding, assertTenantDenied, confirmedByFilter, describeFailure, thrownFailure, toolFailure, transient } from './customer-evidence.mjs';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 const accessToken = process.env.CUSTOMER_MCP_ACCESS_TOKEN || (process.env.CUSTOMER_MCP_TOKEN_FILE ? JSON.parse(readFileSync(process.env.CUSTOMER_MCP_TOKEN_FILE, 'utf8')).access_token : undefined);
 assert(accessToken, 'Missing delegated MCP access token');
@@ -92,11 +92,13 @@ try {
       const fallback = await findRows(requestId, {}, 10_000, { single: false }).catch(error => {
         throw new Error(`${error.message}${failureNote(triaged.failure)}`, { cause: error });
       });
-      outcome = fallback.rows.length === 1 && fallback.rows[0].risk_class === slug ? fallback.rows[0] : undefined;
-      if (outcome) console.warn(`MCP riskClass filter missed the custom finding; the unfiltered lookup shows ${slug}${failureNote(triaged.failure)}`);
+      const candidate = fallback.rows.length === 1 && fallback.rows[0].risk_class === slug ? fallback.rows[0] : undefined;
+      const recheck = candidate ? await findRows(requestId, { riskClass: slug }, 15_000) : { rows: [] };
+      outcome = confirmedByFilter(candidate, recheck.rows);
+      const filterOutcome = triaged.failure ? `the riskClass lookup kept failing${failureNote(triaged.failure)}` : 'the riskClass filter matched no finding';
       assert(outcome, fallback.rows.length
-        ? `The riskClass filter matched no finding for the logged request; its findings are ${fallback.rows.map(row => `${row.risk_class ?? 'no risk class'} (triage ${row.triage?.status ?? 'unknown'})`).join(', ')}${failureNote(triaged.failure)}`
-        : `MCP found no finding for the logged request${failureNote(triaged.failure ?? fallback.failure)}`);
+        ? `For the logged request ${filterOutcome}; its findings are ${fallback.rows.map(row => `${row.risk_class ?? 'no risk class'} (triage ${row.triage?.status ?? 'unknown'})`).join(', ')}`
+        : `MCP found no finding for the logged request${failureNote(fallback.failure ?? triaged.failure)}`);
     }
     assertCustomOutcomeFinding(await inspect(outcome), {
       findingId: outcome.finding_id, firewallId: process.env.CUSTOMER_FIREWALL_ID, requestId,

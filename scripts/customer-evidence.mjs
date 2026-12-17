@@ -28,19 +28,26 @@ export function toolFailure(result) {
   return { source: 'tool', message: result?.content?.find(block => block.type === 'text')?.text ?? 'no error detail' };
 }
 
+const socketCodes = new Set(['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'UND_ERR_SOCKET']);
+
 export function thrownFailure(error) {
   if (typeof error?.status === 'number') {
     let body;
     try { body = JSON.parse(error.data?.text ?? '')?.error; } catch { body = undefined; }
     return { source: 'transport', status: error.status, code: body?.code, message: body?.message ?? error.message };
   }
-  const network = error?.code === 'REQUEST_TIMEOUT' || (error?.name === 'TypeError' && error?.message === 'fetch failed');
+  const network = error?.code === 'REQUEST_TIMEOUT' || (error?.name === 'TypeError' && error?.message === 'fetch failed')
+    || socketCodes.has(error?.cause?.code);
   return { source: 'transport', code: error?.code ?? error?.name, message: error?.message, network };
 }
 
 export function transient(failure) {
   const retryable = failure?.network === true || failure?.status === 429 || failure?.status >= 500;
   return retryable && !String(failure?.code ?? '').startsWith('upstream_scope');
+}
+
+export function confirmedByFilter(candidate, filteredRows) {
+  return candidate && filteredRows.length === 1 && filteredRows[0].finding_id === candidate.finding_id ? filteredRows[0] : undefined;
 }
 
 export function assertTenantDenied({ failure }) {

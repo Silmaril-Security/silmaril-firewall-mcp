@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assertCustomerFinding, assertCustomOutcomeFinding, assertTenantDenied, describeFailure, thrownFailure, toolFailure, transient } from './customer-evidence.mjs';
+import { assertCustomerFinding, assertCustomOutcomeFinding, assertTenantDenied, confirmedByFilter, describeFailure, thrownFailure, toolFailure, transient } from './customer-evidence.mjs';
 const expected = { findingId: 'finding', firewallId: 'firewall', requestId: 'run-request', expectedText: 'controlled attack' };
 const valid = () => ({ finding: { finding_id: 'finding', firewall_id: 'firewall', metadata: { silmaril: { request_id: 'run-request' } }, text: 'controlled attack' } });
 test('exact correlated customer evidence passes', () => assertCustomerFinding(valid(), expected));
@@ -54,4 +54,17 @@ test('only a denial from the tool itself counts as tenant isolation', () => {
   assert.throws(() => assertTenantDenied({ failure: thrownFailure(httpError(403, 'forbidden')) }), /deny access explicitly/);
   assert.throws(() => assertTenantDenied({ failure: toolFailure({ isError: true, structuredContent: { error: { status: 503, code: 'unavailable' } } }) }), /deny access explicitly/);
   assert.throws(() => assertTenantDenied({ failure: toolFailure({ isError: true, structuredContent: { error: { status: 403, code: 'upstream_error' } } }) }), /deny access explicitly/);
+});
+test('the unfiltered fallback is accepted only when the riskClass filter returns the same finding', () => {
+  const candidate = { finding_id: 'custom', risk_class: 'release_date_change' };
+  assert.equal(confirmedByFilter(candidate, [{ finding_id: 'custom' }])?.finding_id, 'custom');
+  assert.equal(confirmedByFilter(candidate, []), undefined);
+  assert.equal(confirmedByFilter(candidate, [{ finding_id: 'other' }]), undefined);
+  assert.equal(confirmedByFilter(candidate, [{ finding_id: 'custom' }, { finding_id: 'custom' }]), undefined);
+  assert.equal(confirmedByFilter(undefined, [{ finding_id: 'custom' }]), undefined);
+});
+test('a socket error under the transport is retried', () => {
+  assert.equal(transient(thrownFailure(Object.assign(new TypeError('terminated'), { cause: { code: 'UND_ERR_SOCKET' } }))), true);
+  assert.equal(transient(thrownFailure(Object.assign(new Error('read failed'), { cause: { code: 'ECONNRESET' } }))), true);
+  assert.equal(transient(thrownFailure(Object.assign(new Error('bad'), { cause: { code: 'ERR_INVALID_ARG' } }))), false);
 });
