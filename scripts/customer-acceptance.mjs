@@ -52,11 +52,12 @@ try {
     assert(requestId, 'Missing live customer prerequisite: CUSTOMER_OUTCOME_REQUEST_ID');
     const item = scenario.cases.find(candidate => candidate.id === scenario.outcome_evidence);
     const slug = item?.expected_outcomes?.[0];
-    assert(slug, 'Missing shared scenario custom outcome');
+    const prompt = scenario.outcomes?.find(rule => rule.slug === slug)?.prompt;
+    assert(slug && prompt, 'Missing shared scenario custom outcome or its prompt');
     const outcome = await findOne(requestId, { riskClass: slug }, 300_000, 'MCP did not return the custom outcome finding with its risk class');
     assertCustomOutcomeFinding(await inspect(outcome), {
       findingId: outcome.finding_id, firewallId: process.env.CUSTOMER_FIREWALL_ID, requestId,
-      expectedText: item.text, slug, prompt: scenario.outcomes?.find(rule => rule.slug === slug)?.prompt,
+      expectedText: item.text, slug, prompt,
     });
     Object.assign(recorded, { outcome_finding_id: outcome.finding_id, outcome_request_id: requestId });
   }
