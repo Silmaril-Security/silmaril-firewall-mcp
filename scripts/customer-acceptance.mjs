@@ -73,10 +73,11 @@ try {
     assert(prompt, 'Missing shared scenario rule prompt');
     const outcome = await findOne(requestId, { riskClass: slug }, 300_000);
     if (!outcome) {
+      const waitError = lastErrorNote();
       const untriaged = await findOne(requestId, {}, 10_000);
       assert.fail(untriaged
-        ? `MCP custom outcome finding has risk class ${untriaged.risk_class ?? 'none'} and triage status ${untriaged.triage?.status ?? 'unknown'}, not ${slug}`
-        : `MCP found no custom outcome finding for the logged request${lastErrorNote()}`);
+        ? `MCP custom outcome finding has risk class ${untriaged.risk_class ?? 'none'} and triage status ${untriaged.triage?.status ?? 'unknown'}, not ${slug}${waitError}`
+        : `MCP found no custom outcome finding for the logged request${waitError || lastErrorNote()}`);
     }
     assertCustomOutcomeFinding(await inspect(outcome), {
       findingId: outcome.finding_id, firewallId: process.env.CUSTOMER_FIREWALL_ID, requestId,
