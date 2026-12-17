@@ -22,5 +22,6 @@ test('custom outcome evidence without its triaged class or exact prompt cannot p
     { outcomes: { release_date_change: 'Another prompt.' } }, { outcomes: { license_change: 'Changes the license.' } },
     { finding_id: 'other' },
   ]) assert.throws(() => assertCustomOutcomeFinding({ finding: { ...custom().finding, ...change } }, customExpected));
-  assert.throws(() => assertCustomOutcomeFinding(custom(), { ...customExpected, prompt: '' }));
+  assert.throws(() => assertCustomOutcomeFinding({ finding: { ...custom().finding, outcomes: { release_date_change: '' } } }, { ...customExpected, prompt: '' }), /Missing shared scenario rule prompt/);
+  assert.throws(() => assertCustomOutcomeFinding({ finding: { ...custom().finding, outcomes: null, outcomes_sha256: 'a'.repeat(64) } }, customExpected), /trimmed rule prompts/);
 });

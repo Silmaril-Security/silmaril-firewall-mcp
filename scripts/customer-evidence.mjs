@@ -18,5 +18,6 @@ export function assertCustomOutcomeFinding(payload, { slug, prompt, ...expected 
   assert(finding.risk_class === slug, 'MCP evidence did not carry the custom risk class');
   assert(typeof prompt === 'string' && prompt.length > 0, 'Missing shared scenario rule prompt');
   const outcomes = finding.outcomes;
+  assert(outcomes || !finding.outcomes_sha256, 'MCP evidence carried only the digest of the trimmed rule prompts');
   assert(outcomes && Object.hasOwn(outcomes, slug) && outcomes[slug] === prompt, 'MCP evidence did not carry the evaluated rule prompt');
 }
