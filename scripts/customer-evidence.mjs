@@ -21,3 +21,30 @@ export function assertCustomOutcomeFinding(payload, { slug, prompt, ...expected 
   assert(outcomes || !finding.outcomes_sha256, 'MCP evidence carried only the digest of the trimmed rule prompts');
   assert(outcomes && Object.hasOwn(outcomes, slug) && outcomes[slug] === prompt, 'MCP evidence did not carry the evaluated rule prompt');
 }
+
+const networkCodes = new Set(['REQUEST_TIMEOUT', 'CONNECTION_CLOSED']);
+
+export function toolFailure(result) {
+  const error = result?.structuredContent?.error;
+  if (error) return { status: error.status, code: error.code, message: error.message };
+  return { message: result?.content?.find(block => block.type === 'text')?.text ?? 'no error detail' };
+}
+
+export function thrownFailure(error) {
+  if (typeof error?.status === 'number') {
+    let body;
+    try { body = JSON.parse(error.data?.text ?? '')?.error; } catch { body = undefined; }
+    return { status: error.status, code: body?.code, message: body?.message ?? error.message };
+  }
+  const network = networkCodes.has(error?.code) || ['TypeError', 'AbortError', 'TimeoutError'].includes(error?.name);
+  return { code: error?.code ?? error?.name, message: error?.message, network };
+}
+
+export function transient(failure) {
+  const retryable = failure?.network === true || failure?.status === 429 || failure?.status >= 500;
+  return retryable && !String(failure?.code ?? '').startsWith('upstream_scope');
+}
+
+export function describeFailure(failure) {
+  return [failure?.status, failure?.code, failure?.message].filter(part => part !== undefined && part !== '').join(' ') || 'unknown';
+}

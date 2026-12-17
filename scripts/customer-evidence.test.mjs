@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { assertCustomerFinding, assertCustomOutcomeFinding } from './customer-evidence.mjs';
+import { assertCustomerFinding, assertCustomOutcomeFinding, describeFailure, thrownFailure, toolFailure, transient } from './customer-evidence.mjs';
 const expected = { findingId: 'finding', firewallId: 'firewall', requestId: 'run-request', expectedText: 'controlled attack' };
 const valid = () => ({ finding: { finding_id: 'finding', firewall_id: 'firewall', metadata: { silmaril: { request_id: 'run-request' } }, text: 'controlled attack' } });
 test('exact correlated customer evidence passes', () => assertCustomerFinding(valid(), expected));
@@ -24,4 +24,25 @@ test('custom outcome evidence without its triaged class or exact prompt cannot p
   ]) assert.throws(() => assertCustomOutcomeFinding({ finding: { ...custom().finding, ...change } }, customExpected));
   assert.throws(() => assertCustomOutcomeFinding({ finding: { ...custom().finding, outcomes: { release_date_change: '' } } }, { ...customExpected, prompt: '' }), /Missing shared scenario rule prompt/);
   assert.throws(() => assertCustomOutcomeFinding({ finding: { ...custom().finding, outcomes: null, outcomes_sha256: 'a'.repeat(64) } }, customExpected), /trimmed rule prompts/);
+});
+const httpError = (status, code) => Object.assign(new Error(`Error POSTing to endpoint: ${status}`), { status, data: { text: JSON.stringify({ error: { code, message: 'upstream' } }) } });
+test('only rate limits, server errors and network failures are retried, never tenant-scope errors', () => {
+  const tool = (status, code) => toolFailure({ isError: true, structuredContent: { error: { status, code, message: 'm' } } });
+  assert.equal(transient(tool(429, 'rate_limited')), true);
+  assert.equal(transient(tool(500, 'mcp_tool_error')), true);
+  assert.equal(transient(tool(502, 'upstream_scope_mismatch')), false);
+  assert.equal(transient(tool(403, 'forbidden')), false);
+  assert.equal(transient(toolFailure({ isError: true, content: [{ type: 'text', text: 'Input validation error: riskClass' }] })), false);
+  assert.equal(transient(thrownFailure(httpError(429, 'rate_limit_exceeded'))), true);
+  assert.equal(transient(thrownFailure(httpError(503, 'mcp_access_validation_unavailable'))), true);
+  assert.equal(transient(thrownFailure(httpError(502, 'upstream_scope_unverified'))), false);
+  assert.equal(transient(thrownFailure(httpError(401, 'invalid_token'))), false);
+  assert.equal(transient(thrownFailure(new TypeError('fetch failed'))), true);
+  assert.equal(transient(thrownFailure(Object.assign(new Error('Request timed out'), { code: 'REQUEST_TIMEOUT' }))), true);
+  assert.equal(transient(thrownFailure(new Error('unexpected'))), false);
+});
+test('failures keep the server reason, including validation errors with no structured content', () => {
+  assert.equal(describeFailure(thrownFailure(httpError(503, 'mcp_access_validation_unavailable'))), '503 mcp_access_validation_unavailable upstream');
+  assert.equal(describeFailure(toolFailure({ isError: true, content: [{ type: 'text', text: 'Input validation error: riskClass' }] })), 'Input validation error: riskClass');
+  assert.equal(describeFailure(undefined), 'unknown');
 });
