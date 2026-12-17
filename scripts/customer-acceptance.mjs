@@ -95,7 +95,9 @@ try {
       const candidate = fallback.rows.length === 1 && fallback.rows[0].risk_class === slug ? fallback.rows[0] : undefined;
       const recheck = candidate ? await findRows(requestId, { riskClass: slug }, 15_000) : { rows: [] };
       outcome = confirmedByFilter(candidate, recheck.rows);
-      const filterOutcome = triaged.failure ? `the riskClass lookup kept failing${failureNote(triaged.failure)}` : 'the riskClass filter matched no finding';
+      if (outcome) console.warn(`MCP riskClass lookup found the custom finding only on a re-check after its 300 s wait${failureNote(triaged.failure)}`);
+      const lastFailure = recheck.failure ?? triaged.failure;
+      const filterOutcome = lastFailure ? `the riskClass lookup kept failing${failureNote(lastFailure)}` : 'the riskClass filter matched no finding';
       assert(outcome, fallback.rows.length
         ? `For the logged request ${filterOutcome}; its findings are ${fallback.rows.map(row => `${row.risk_class ?? 'no risk class'} (triage ${row.triage?.status ?? 'unknown'})`).join(', ')}`
         : `MCP found no finding for the logged request${failureNote(fallback.failure ?? triaged.failure)}`);

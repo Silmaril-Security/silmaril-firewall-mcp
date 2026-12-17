@@ -28,7 +28,7 @@ export function toolFailure(result) {
   return { source: 'tool', message: result?.content?.find(block => block.type === 'text')?.text ?? 'no error detail' };
 }
 
-const socketCodes = new Set(['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'UND_ERR_SOCKET']);
+const socketCodes = new Set(['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'UND_ERR_SOCKET', 'UND_ERR_BODY_TIMEOUT']);
 
 export function thrownFailure(error) {
   if (typeof error?.status === 'number') {
