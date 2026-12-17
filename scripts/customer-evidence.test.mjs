@@ -53,4 +53,5 @@ test('only a denial from the tool itself counts as tenant isolation', () => {
   assert.throws(() => assertTenantDenied({ result: {} }), /accessed a different tenant/);
   assert.throws(() => assertTenantDenied({ failure: thrownFailure(httpError(403, 'forbidden')) }), /deny access explicitly/);
   assert.throws(() => assertTenantDenied({ failure: toolFailure({ isError: true, structuredContent: { error: { status: 503, code: 'unavailable' } } }) }), /deny access explicitly/);
+  assert.throws(() => assertTenantDenied({ failure: toolFailure({ isError: true, structuredContent: { error: { status: 403, code: 'upstream_error' } } }) }), /deny access explicitly/);
 });

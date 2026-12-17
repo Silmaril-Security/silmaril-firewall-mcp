@@ -22,8 +22,6 @@ export function assertCustomOutcomeFinding(payload, { slug, prompt, ...expected 
   assert(outcomes && Object.hasOwn(outcomes, slug) && outcomes[slug] === prompt, 'MCP evidence did not carry the evaluated rule prompt');
 }
 
-
-
 export function toolFailure(result) {
   const error = result?.structuredContent?.error;
   if (error) return { source: 'tool', status: error.status, code: error.code, message: error.message };
@@ -47,7 +45,8 @@ export function transient(failure) {
 
 export function assertTenantDenied({ failure }) {
   assert(failure, 'Customer principal accessed a different tenant');
-  assert(failure.source === 'tool' && [403, 404].includes(failure.status), `Tenant isolation must deny access explicitly, got ${describeFailure(failure)}`);
+  const denied = failure.source === 'tool' && [403, 404].includes(failure.status) && !String(failure.code ?? '').startsWith('upstream_');
+  assert(denied, `Tenant isolation must deny access explicitly, got ${describeFailure(failure)}`);
 }
 
 export function describeFailure(failure) {

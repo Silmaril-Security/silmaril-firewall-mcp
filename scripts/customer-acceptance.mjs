@@ -90,7 +90,7 @@ try {
     let [outcome] = triaged.rows;
     if (!outcome) {
       const fallback = await findRows(requestId, {}, 10_000, { single: false }).catch(error => {
-        throw new Error(`${error.message}${failureNote(triaged.failure)}`);
+        throw new Error(`${error.message}${failureNote(triaged.failure)}`, { cause: error });
       });
       outcome = fallback.rows.length === 1 && fallback.rows[0].risk_class === slug ? fallback.rows[0] : undefined;
       if (outcome) console.warn(`MCP riskClass filter missed the custom finding; the unfiltered lookup shows ${slug}${failureNote(triaged.failure)}`);
