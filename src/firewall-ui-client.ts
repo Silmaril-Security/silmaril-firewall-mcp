@@ -62,64 +62,53 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
   return chunks.join('');
 }
 
-function firewallGet({
-  path,
-  token,
-  config,
-  signal,
-  timeoutMs,
-}: FirewallRequestOptions): Promise<Response> {
-  return fetch(joinPath(config.firewallUiBaseUrl, path), {
-    method: 'GET',
-    headers: {
-      accept: 'application/json',
-      authorization: `Bearer ${token}`,
-    },
-    cache: 'no-store',
-    redirect: 'error',
-    signal: AbortSignal.any([
-      signal ?? new AbortController().signal,
-      AbortSignal.timeout(timeoutMs ?? config.upstreamTimeoutMs),
-    ]),
-  });
-
-}
-
-export async function firewallGetJson<T>(options: FirewallRequestOptions): Promise<T> {
-  return readJsonResponse<T>(await firewallGet(options), options.config.maxResponseBytes);
-}
-
-export async function firewallGetNoContent(options: FirewallRequestOptions): Promise<void> {
-  const response = await firewallGet(options);
-  if (response.status !== 204) {
-    await readJsonResponse(response, options.config.maxResponseBytes);
+async function firewallRequest<T>(
+  { path, token, config, signal, timeoutMs }: FirewallRequestOptions,
+  request: { method: 'GET' } | { method: 'POST'; body: unknown },
+  read: (response: Response) => Promise<T>,
+): Promise<T> {
+  const deadline = AbortSignal.timeout(timeoutMs ?? config.upstreamTimeoutMs);
+  const upstreamSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  try {
+    const response = await fetch(joinPath(config.firewallUiBaseUrl, path), {
+      method: request.method,
+      headers: {
+        accept: 'application/json',
+        authorization: `Bearer ${token}`,
+        ...(request.method === 'POST' ? { 'content-type': 'application/json' } : {}),
+      },
+      body: request.method === 'POST' ? JSON.stringify(request.body) : undefined,
+      cache: 'no-store',
+      redirect: 'error',
+      signal: upstreamSignal,
+    });
+    return await read(response);
+  } catch (error) {
+    // Fetch body readers can report AbortError even when the deadline supplied TimeoutError.
+    if (deadline.aborted && upstreamSignal.reason === deadline.reason
+      && (error === deadline.reason || (error instanceof DOMException && error.name === 'AbortError'))) {
+      throw new FirewallApiError(504, 'upstream_timeout', 'firewall-ui did not respond within the MCP timeout.');
+    }
+    throw error;
   }
 }
 
-export async function firewallPostJson<T>({
-  path,
-  token,
-  config,
-  signal,
-  timeoutMs,
-  body,
-}: FirewallPostRequestOptions): Promise<T> {
-  const response = await fetch(joinPath(config.firewallUiBaseUrl, path), {
-    method: 'POST',
-    headers: {
-      accept: 'application/json',
-      authorization: `Bearer ${token}`,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify(body),
-    cache: 'no-store',
-    redirect: 'error',
-    signal: AbortSignal.any([
-      signal ?? new AbortController().signal,
-      AbortSignal.timeout(timeoutMs ?? config.upstreamTimeoutMs),
-    ]),
+export function firewallGetJson<T>(options: FirewallRequestOptions): Promise<T> {
+  return firewallRequest(options, { method: 'GET' }, (response) =>
+    readJsonResponse<T>(response, options.config.maxResponseBytes));
+}
+
+export function firewallGetNoContent(options: FirewallRequestOptions): Promise<void> {
+  return firewallRequest(options, { method: 'GET' }, async (response) => {
+    if (response.status !== 204) {
+      await readJsonResponse(response, options.config.maxResponseBytes);
+    }
   });
-  return readJsonResponse<T>(response, config.maxResponseBytes);
+}
+
+export function firewallPostJson<T>(options: FirewallPostRequestOptions): Promise<T> {
+  return firewallRequest(options, { method: 'POST', body: options.body }, (response) =>
+    readJsonResponse<T>(response, options.config.maxResponseBytes));
 }
 
 async function readJsonResponse<T>(response: Response, maxResponseBytes: number): Promise<T> {

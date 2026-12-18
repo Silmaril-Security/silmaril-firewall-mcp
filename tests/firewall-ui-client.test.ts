@@ -76,6 +76,50 @@ for (const [method, request] of [
   });
 }
 
+test('upstream deadline returns a typed 504 while a caller abort keeps its reason', async (t) => {
+  const config = readConfigForLocalTest();
+  const caller = new AbortController();
+  const reason = new Error('cancelled by caller');
+  const keepAlive = setTimeout(() => {}, 1000);
+  t.after(() => clearTimeout(keepAlive));
+  t.mock.method(globalThis, 'fetch', (_url: URL, options: RequestInit) => {
+    const signal = options.signal!;
+    return new Promise<Response>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  const request = { path: '/firewalls', token: 'test-token', config };
+  await assert.rejects(
+    firewallGetJson({ ...request, timeoutMs: 5 }),
+    (error) => error instanceof FirewallApiError
+      && error.status === 504 && error.code === 'upstream_timeout',
+  );
+  const pending = firewallPostJson({ ...request, body: {}, signal: caller.signal });
+  caller.abort(reason);
+  await assert.rejects(pending, (error) => error === reason);
+});
+
+test('the upstream deadline also covers streaming the response body', async (t) => {
+  const keepAlive = setTimeout(() => {}, 1000);
+  t.after(() => clearTimeout(keepAlive));
+  t.mock.method(globalThis, 'fetch', async (_url: URL, options: RequestInit) => new Response(
+    new ReadableStream({
+      start(controller) {
+        options.signal!.addEventListener('abort', () => {
+          controller.error(new DOMException('body aborted', 'AbortError'));
+        }, { once: true });
+      },
+    }),
+  ));
+  await assert.rejects(
+    firewallGetJson({
+      path: '/firewalls', token: 'test-token', config: readConfigForLocalTest(), timeoutMs: 5,
+    }),
+    (error) => error instanceof FirewallApiError
+      && error.status === 504 && error.code === 'upstream_timeout',
+  );
+});
+
 test('status-only GET accepts a 204 response', async (t) => {
   const config = readConfigForLocalTest();
   t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }));
